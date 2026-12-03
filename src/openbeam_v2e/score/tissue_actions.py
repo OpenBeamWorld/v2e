@@ -1,0 +1,471 @@
+# SPDX-FileCopyrightText: 2026 OpenBeam, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Offline scoring of OpenBeam's native tissue action evidence bundle."""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+import itertools
+import json
+import math
+from pathlib import Path
+import re
+from zipfile import BadZipFile, ZipFile
+
+import numpy as np
+from .native_material import read_material
+
+
+TAIL_SAMPLES = 10
+TISSUE_GRIP_TARGET = .45
+MIN_COMPRESSION = 0.10
+MIN_RECOVERY = 0.90
+PICKUP_TRAVEL_M = 0.05  # Native SO-101 testlift displacement.
+MIN_PICKUP_FRACTION = 0.80
+MAX_VOLUME_CHANGE = 0.10
+MAX_INVERTED = 0.01
+
+
+def unique(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"duplicate JSON field: {key}")
+        data[key] = value
+    return data
+
+
+def read_json(path):
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def member(archive, name):
+    entries = [info for info in archive.infolist() if info.filename == name]
+    if len(entries) != 1 or not 0 < entries[0].file_size <= 32_000_000:
+        raise ValueError(f"invalid archive member: {name}")
+    return json.loads(archive.read(entries[0]), object_pairs_hook=unique)
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def bounded(run, *parts):
+    path = run.joinpath(*parts).resolve()
+    check(path.is_relative_to(run), "evidence path escapes run directory")
+    return path
+
+
+def number(v):
+    check(type(v) in (float, int) and math.isfinite(v), "invalid native scalar")
+    return v
+
+
+def count(v):
+    check(type(v) is int and v >= 0, "invalid native counter")
+    return v
+
+
+def expected_counts(asset):
+    authored = asset["counts"]
+    helper = int(authored["authored_nodes"] >= 9)
+    return authored["authored_nodes"] + helper, authored["beams"] + 8 * helper
+
+
+def drop_result(raw, asset):
+    """Validate every snapshot before using it to infer a physical rejection."""
+    nodes, beams = expected_counts(asset)
+    protocol = {"schema": "openbeam.object-contact/1", "step_s": .0005, "sample_interval_steps": 100,
+                "drop_m": .15, "body": asset["body"], "expected_nodes": nodes, "expected_beams": beams,
+                "free_nodes": len(asset["nodes"])}
+    check(all(raw.get(k) == v for k, v in protocol.items()), "drop protocol or topology differs from package")
+    rows = raw["samples"]
+    check(len(rows) == 61 and count(raw["actor_id"]) > 0, "incomplete native drop")
+    for i, r in enumerate(rows):
+        check(r["valid"] is True and count(r["actor_id"]) == raw["actor_id"]
+              and count(r["nodes"]) == nodes and count(r["beams"]) == beams, "drop actor changed")
+        check(count(r["physics_steps"]) == rows[0]["physics_steps"] + i * 100, "discontinuous drop clock")
+        check(count(r["ground_contact_nodes"]) <= len(asset["nodes"]), "invalid ground-contact count")
+        count(r["reset_count"])
+        check(count(r["broken_beams"]) <= beams and (i == 0 or r["broken_beams"] >= rows[i - 1]["broken_beams"]),
+              "invalid cumulative break count")
+        number(r["bottom_clearance_m"])
+        for key in ("max_speed_mps", "max_abs_beam_stress_n", "ground_contact_force_n"):
+            check(number(r[key]) >= 0, f"negative {key}")
+    first, last = rows[0], rows[-1]
+    check(abs(first["bottom_clearance_m"] - .15) <= .03 and first["ground_contact_nodes"] == 0
+          and first["max_speed_mps"] <= .3, "unverified drop release")
+    tail = rows[-TAIL_SAMPLES:]
+    reasons = []
+    if any(r["reset_count"] for r in rows):
+        reasons.append("native_actor_reset")
+    elif last["broken_beams"]:
+        reasons.append("broken_beams")
+    elif min(r["bottom_clearance_m"] for r in tail) < -.03:
+        reasons.append("penetrated_ground")
+    else:
+        check(any(r["ground_contact_nodes"] and r["ground_contact_force_n"] > 0 for r in tail),
+              "physical ground contact unavailable")
+        if any(r["max_speed_mps"] > .05 or abs(r["bottom_clearance_m"]) > .03 for r in tail):
+            reasons.append("unsettled")
+    status = "failed" if reasons else "passed"
+    metrics = {"final_broken_beams": last["broken_beams"], "sample_count": len(rows),
+               "peak_ground_contact_force_n": max(r["ground_contact_force_n"] for r in rows),
+               "peak_abs_beam_stress_n": max(r["max_abs_beam_stress_n"] for r in rows),
+               "tail_max_speed_mps": max(r["max_speed_mps"] for r in tail),
+               "first_observed_break_step": next((r["physics_steps"] for r in rows if r["broken_beams"]), None)}
+    return {"status": status, "stable": status, "native": {"contact_reasons": reasons, "drop_measurements": metrics,
+            "gates": {"native_load": "passed", "drop_and_settle": status, "stability": status}}}
+
+
+def contact_channels(contact, names, pad_groups, ids):
+    check((contact["object_actor"], contact["arm_actor"]) == ids, "solver contact actor changed")
+    def forces(points, expected, partner):
+        check(set(points) == expected, "solver contact node identity changed")
+        touched = {}
+        for n, (flag, other, x, y, z) in points.items():
+            check(type(flag) is int and flag in (0, 1) and type(other) is int, "invalid contact identity")
+            f = tuple(map(number, (x, y, z)))
+            check(flag or not any(f), "nonzero force without solver contact")
+            if flag and other == partner:
+                touched[n] = f
+        return touched
+    on_arm = forces(contact["nodes"], names, ids[1])
+    pads = forces(contact["pads"], pad_groups[0] | pad_groups[1], ids[0])
+    sides = [group.intersection(pads) for group in pad_groups]
+    magnitudes = [math.hypot(*(sum(pads[n][i] for n in sorted(side)) for i in range(3))) for side in sides]
+    return all(sides), magnitudes, not on_arm and not pads
+
+
+def points(positions, expected):
+    check(set(positions) == expected, "sampled node identities differ from declared topology")
+    for p in positions.values():
+        check(len(p) == 3 and all(type(v) in (float, int) and math.isfinite(v) for v in p),
+              "invalid measured node position")
+
+
+def grasp_result(raw, case, asset, archive):
+    pickup = case["action"] == "pickup"
+    wanted = {"schema": "openbeam.so101-native-grasp/1", "physics_step_s": .0005, "control_hz": 20,
+              "grip_target_rad": TISSUE_GRIP_TARGET, "close_seconds": 3., "grip_lead_rad": .02,
+              "tip_height_m": .009, "probe_clearance_m": None, "prompt_switches": False,
+              "object": asset["body"] + ".jbeam",
+              "tissue_action": "squeeze_lift_release" if pickup else "supported_squeeze_release"}
+    check(all(k in raw and raw[k] == v for k, v in wanted.items()), "wrong native action or trajectory")
+    phases = [("hover", 60), ("descend", 60), ("close", 60), ("hold", 20)]
+    if pickup:
+        phases.extend([("testlift", 40), ("lift_hold", 20), ("lower", 40)])
+    phases.extend([("release", 40), ("retreat", 40)])
+    samples = raw["samples"]
+    check([r["phase"] for r in samples] == [p for p, n in phases for _ in range(n)], "incomplete action schedule")
+    with ZipFile(archive) as z:
+        shape = member(z, "vehicles/so101_foam/tissue_material.json")["shape_xyz"]
+        arm = member(z, "vehicles/so101/so101.jbeam")["so101"]
+    tris = [tri for tri in arm["triangles"][1:] if isinstance(tri, list)]
+    pads = [{n for t in tris if len(t) == 3 and all(n.startswith(prefix) for n in t) for n in t}
+            for prefix in ("gc", "mc")]
+    check(all(pads), "native archive lacks gripper contact patches")
+    nodes, beam_count = expected_counts(asset)
+    names = set(asset["nodes"])
+    links = {tuple(sorted((a,b))): math.dist(asset["nodes"][a], asset["nodes"][b]) for a,b in asset["beams"]}
+    initial = raw["initial_object"]
+    ids = (count(initial["contact"]["object_actor"]), count(raw["robot"]))
+    check(min(ids) > 0 and ids[0] != ids[1], "invalid native actors")
+    initial_clock = raw["initial_clock"]
+    prev_time = number(initial_clock["sim_time"])
+    labels, strains = [], []
+    previous = (0, 0)
+    peak_force, peak_stress = 0., 0.
+    for i, body in enumerate(itertools.chain([initial], (r["body"] for r in samples))):
+        state = initial_clock if i == 0 else samples[i-1]["state"]
+        check(count(state["physics_steps"]) == count(initial_clock["physics_steps"]) + 100*i
+              and count(state["physics_step"]) == count(initial_clock["physics_step"]) + 100*i
+              and math.isclose(number(state["physics_time"]), state["physics_step"]*.0005, abs_tol=1e-7)
+              and math.isclose(number(state["sim_time"]), number(body["sim_time"]), abs_tol=1e-7)
+              and (i == 0 or abs(state["sim_time"] - prev_time - .05) <= 1e-5),
+              "discontinuous native observation clock")
+        prev_time = state["sim_time"]
+        if i:
+            check(state["sim_mode"] == "stepped" and state["robot"]["instance_id"] == ids[1],
+                  "native control actor changed")
+        check(count(body["node_count"]) == nodes and count(body["beam_count"]) == beam_count, "native topology mismatch")
+        breaks = (count(body["broken_beams"]), count(body["arm_broken_beams"]))
+        check(breaks[0] <= beam_count and all(a >= b for a,b in zip(breaks, previous))
+              and (not i or breaks[1] == state["broken_beams"]), "native break counts disagree")
+        previous = breaks
+        points(body["nodes"], names)
+        points(body["pads"], pads[0] | pads[1])
+        bilateral, forces, free = contact_channels(body["contact"], names, pads, ids)
+        peak_force = max(peak_force, sum(forces))
+        stress = body["beam_stress"]["beams"]
+        check(len(stress) == len(links) and {tuple(sorted((a,b))) for a,b,_,_ in stress} == set(links),
+              "beam force topology mismatch")
+        check(all(number(limit) >= 0 for _,_,_,limit in stress), "invalid beam strength")
+        peak_stress = max(peak_stress, max(abs(number(f)) for _,_,f,_ in stress))
+        strains.append([math.dist(body["nodes"][a], body["nodes"][b]) / rest - 1 for (a,b),rest in links.items()])
+        centre = np.mean(list(body["nodes"].values()), axis=0)
+        tcp = np.mean(list(body["pads"].values()), axis=0)
+        labels.append({"centre": centre, "tcp": tcp, "bottom": min(p[2] for p in body["nodes"].values()),
+                       "solver_two_pad": bilateral, "solver_pad_force_n": dict(zip(("fixed", "moving"), forces)),
+                       "released": free, "strain": max(map(abs, strains[-1]))})
+    # Derive every label from positions and contact vectors. Saved teacher and benchmark verdicts are unused.
+    trace = [{"phase": r["phase"], "body": r["body"], "label": label} for r, label in zip(samples, labels[1:])]
+    loaded = [r["label"] for r in trace if r["phase"] in ("close", "hold") and r["label"]["solver_two_pad"]
+              and min(r["label"]["solver_pad_force_n"].values()) > 0]
+    peak_strain = max(r["strain"] for r in labels)
+    span = float(np.ptp(strains[-TAIL_SAMPLES:], axis=0).max())
+    reasons, stability = [], []
+    if any(previous):
+        stability.append("broken_beams")
+    if peak_strain > .6:
+        stability.append("large_strain")
+    if not all(r["released"] for r in labels[-TAIL_SAMPLES:]):
+        reasons.append("release_failed")
+    elif span > .02:
+        stability.append("post_release_motion")
+    if not loaded or max(r["strain"] for r in loaded) - labels[0]["strain"] < .02:
+        reasons.append("squeeze_failed")
+    volumes = {k: volume_integrity(shape, asset["nodes"], r["nodes"]) for k,r in
+               (("settled", initial), ("end", samples[-1]["body"]))}
+    if any(abs(v["volume_change_fraction"]) > MAX_VOLUME_CHANGE or v["inverted_fraction"] > MAX_INVERTED
+           or v["collapsed_tetrahedra"] for v in volumes.values()):
+        stability.append("volume_integrity")
+    report = {"samples": trace, "initial_object": initial}
+    item = {"volumes": volumes}
+    if pickup:
+        ref = [r["label"] for r in trace if r["phase"] == "hold"][-1]
+        hold = [r["label"] for r in trace if r["phase"] == "lift_hold"]
+        # Eleven 20 Hz samples span a full half second.
+        for row in hold:
+            row["object_rise_m"] = float(row["centre"][2] - ref["centre"][2])
+        motion = pickup_response(report)
+        item["pickup"] = motion
+        if motion["min_travel_fraction"] < MIN_PICKUP_FRACTION or not all(
+                r["solver_two_pad"] and r["bottom"] >= .015 and r["object_rise_m"] >= .018
+                and r["tcp"][2] - ref["tcp"][2] >= .018 and
+                np.linalg.norm((r["centre"] - r["tcp"]) - (ref["centre"] - ref["tcp"])) <= .02
+                for r in hold[-11:]):
+            reasons.append("lift_failed")
+    else:
+        response = item["squeeze"] = marker_response(report, case["markers"])
+        if (response["compression_fraction"] is None or response["compression_fraction"] < MIN_COMPRESSION
+                or response["recovery_fraction"] is None or response["recovery_fraction"] < MIN_RECOVERY):
+            reasons.append("squeeze_response")
+    stable = "failed" if stability else "passed"
+    metrics = {"sample_count": len(trace), "peak_abs_strain": peak_strain, "peak_abs_beam_stress_n": peak_stress,
+               "peak_pad_contact_force_n": peak_force, "tail_max_beam_strain_span": span,
+               "object_broken_beams": previous[0], "arm_broken_beams": previous[1], "two_pad_squeeze_samples": len(loaded)}
+    return {**item, "stable": stable, "status": "failed" if reasons or stability else "passed",
+            "native": {"metrics": metrics, "reasons": stability + reasons,
+                       "gates": {"native_load": "passed", "stability": stable,
+                                 "interaction": "failed" if reasons else "passed"}}}
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for data in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(data)
+    return h.hexdigest()
+
+
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", value)
+
+
+def validate(suite):
+    if not isinstance(suite, dict) or suite.get("schema") != "openbeam.tissue-actions/1":
+        raise ValueError("expected openbeam.tissue-actions/1")
+    assets, cases = suite["assets"], suite["cases"]
+    if not isinstance(assets, dict) or not assets or not isinstance(cases, list) or not cases:
+        raise ValueError("declare assets and at least one case")
+    for name, spec in assets.items():
+        if not identifier(name) or not isinstance(spec, dict):
+            raise ValueError("invalid asset ID or specification")
+        if set(spec) == {"assembly"}:
+            source = spec["assembly"]
+        elif "material" in spec and not set(spec) - {"material", "damping_ratio", "failure_strain"}:
+            source = spec["material"]
+            damping = spec.get("damping_ratio", .25)
+            strain = spec.get("failure_strain")
+            if type(damping) not in (int, float) or not 0 <= damping <= 1:
+                raise ValueError(f"{name}: damping_ratio must be in [0, 1]")
+            if strain is not None and (type(strain) not in (int, float) or not math.isfinite(strain) or strain <= 0):
+                raise ValueError(f"{name}: failure_strain must be finite and positive")
+        else:
+            raise ValueError(f"{name}: declare one material or assembly")
+        if not isinstance(source, str) or not source:
+            raise ValueError(f"{name}: missing source path")
+    names = set()
+    for case in cases:
+        if not isinstance(case, dict) or set(case) - {"id", "asset", "action", "control", "markers"}:
+            raise ValueError("unexpected case fields")
+        name, asset, action = case["id"], case["asset"], case["action"]
+        if not identifier(name) or name in names or not identifier(asset) or asset not in assets:
+            raise ValueError(f"invalid case, duplicate ID or missing asset: {name}")
+        if action not in ("squeeze", "pickup", "drop") or ("assembly" in assets[asset] and action != "drop"):
+            raise ValueError(f"{name}: unsupported action for asset")
+        if case.get("control") not in (None, "fracture"):
+            raise ValueError(f"{name}: unsupported expected control outcome")
+        if action == "squeeze":
+            marks = case.get("markers")
+            if (not isinstance(marks, list) or len(marks) != 2 or not all(isinstance(n, str) for n in marks)
+                    or marks[0] == marks[1]):
+                raise ValueError(f"{name}: declare two distinct material markers")
+        elif "markers" in case:
+            raise ValueError(f"{name}: markers apply to squeeze only")
+        names.add(name)
+
+
+def volume_integrity(shape, rest, observed):
+    """Measure absolute volume and orientation via the six Freudenthal tetrahedra of each cell."""
+    if not isinstance(shape, (list, tuple)) or len(shape) != 3 or any(type(v) is not int or not 1 <= v <= 9 for v in shape):
+        raise ValueError("invalid voxel lattice shape")
+    nx, ny, nz = shape
+    keys = [f"f{x}{y}{z}" for x in range(nx + 1) for y in range(ny + 1) for z in range(nz + 1)]
+    if set(rest) != set(keys) or set(observed) != set(keys):
+        raise ValueError("measured lattice differs from the authored node grid")
+    index = {k: i for i, k in enumerate(keys)}
+    tetrahedra = []
+    for cell in itertools.product(range(nx), range(ny), range(nz)):
+        for axes in itertools.permutations(range(3)):
+            v = list(cell)
+            tet = [index["f%d%d%d" % tuple(v)]]
+            for axis in axes:
+                v[axis] += 1
+                tet.append(index["f%d%d%d" % tuple(v)])
+            tetrahedra.append(tet)
+
+    def signed_volumes(points):
+        coordinates = np.asarray([points[n] for n in keys], dtype=float)
+        if coordinates.shape != (len(keys), 3) or not np.isfinite(coordinates).all():
+            raise ValueError("invalid material node position")
+        t = coordinates[tetrahedra]
+        return np.linalg.det(t[:, 1:] - t[:, :1]) / 6.
+
+    original, measured = signed_volumes(rest), signed_volumes(observed)
+    if (original == 0).any() or not np.isfinite(original).all() or not np.isfinite(measured).all():
+        raise ValueError("degenerate source tetrahedron or invalid volume")
+    ratio = measured / original
+    if not np.isfinite(ratio).all():
+        raise ValueError("invalid relative volume")
+    return {"tetrahedra": len(tetrahedra), "rest_volume_m3": float(abs(original).sum()),
+            "measured_volume_m3": float(abs(measured).sum()),
+            "volume_change_fraction": float(abs(measured).sum() / abs(original).sum() - 1.),
+            "inverted_fraction": float((ratio < 0).mean()), "collapsed_tetrahedra": int((ratio == 0).sum())}
+
+
+def marker_response(report, markers):
+    """Measure opposing material marker separation under loaded jaws and after release."""
+    a, b = markers
+
+    def width(body):
+        left, right = body["nodes"][a], body["nodes"][b]
+        if (len(left) != 3 or len(right) != 3 or
+                not all(type(v) in (float, int) and math.isfinite(v) for v in (*left, *right))):
+            raise ValueError("invalid material marker coordinates")
+        return math.dist(left, right)
+
+    baseline = width(report["initial_object"])
+    if baseline == 0:
+        raise ValueError("coincident settled material markers")
+    loaded = [width(r["body"]) for r in report["samples"] if r["phase"] in ("close", "hold")
+              and r["label"]["solver_two_pad"] and min(r["label"]["solver_pad_force_n"].values()) > 0]
+    tail = report["samples"][-TAIL_SAMPLES:]
+    min_width = min(loaded) if loaded else None
+    delta = baseline - min_width if loaded else None
+    # Count both residual shortening and rebound overshoot throughout the final unloaded window.
+    residual = max(abs(width(row["body"]) - baseline) for row in tail)
+    return {"markers": markers, "baseline_m": baseline, "loaded_min_m": min_width, "loaded_samples": len(loaded),
+            "compression_fraction": delta / baseline if loaded else None, "tail_max_width_error_m": residual,
+            "recovery_fraction": 1. - residual / delta if loaded and delta > 0 else None}
+
+
+def pickup_response(report):
+    """Object rise held during the last 0.5 s at the teacher's 50 mm commanded height."""
+    held = [s["label"] for s in report["samples"] if s["phase"] == "lift_hold"][-TAIL_SAMPLES:]
+    if len(held) != TAIL_SAMPLES:
+        raise ValueError("pickup hold window is incomplete")
+    rises = [r["object_rise_m"] for r in held]
+    if any(type(v) not in (float, int) or not math.isfinite(v) for v in rises):
+        raise ValueError("missing native pickup displacement")
+    return {"commanded_travel_m": PICKUP_TRAVEL_M, "hold_samples": len(held), "min_rise_m": min(rises),
+            "min_travel_fraction": min(rises) / PICKUP_TRAVEL_M}
+
+
+def summarize(plan, rows):
+    per_action, stable, controls = {}, {}, Counter()
+    for case in plan["suite"]["cases"]:
+        name = case["id"]
+        if name not in plan["selected"]:
+            continue
+        item = rows[name]
+        if case.get("control"):
+            native = item.get("native", {})
+            breaks = (native.get("drop_measurements", {}).get("final_broken_beams") if case["action"] == "drop"
+                      else native.get("metrics", {}).get("object_broken_beams"))
+            reasons = native.get("contact_reasons" if case["action"] == "drop" else "reasons", ())
+            confirmed = (native.get("gates", {}).get("native_load") == "passed"
+                         and item["status"] == "failed" and "broken_beams" in reasons
+                         and type(breaks) is int and breaks > 0)
+            controls["confirmed" if confirmed else "unconfirmed"] += 1
+        else:
+            counter = per_action.setdefault(case["action"], Counter())
+            counter[item["status"]] += 1
+            stable.setdefault(case["asset"], []).append(item["stable"])
+    totals = sum(per_action.values(), Counter())
+    def rates(counts):
+        total = sum(counts.values())
+        return {**{k: counts[k] for k in ("passed", "failed", "unmeasured")}, "total": total,
+                "success_rate": counts["passed"] / total if total else None}
+    return {"scope": "full" if len(rows) == len(plan["suite"]["cases"]) else "selected",
+            "action_runs": rates(totals), "per_action": {k: rates(v) for k, v in per_action.items()},
+            "stable_assets": rates(Counter("failed" if "failed" in v else
+                                    "unmeasured" if "unmeasured" in v else "passed" for v in stable.values())),
+            "fracture_controls": {"total": controls.total(), "confirmed": controls["confirmed"]},
+            "passed": totals["passed"] == sum(totals.values()) and not controls["unconfirmed"]}
+
+
+def score_tissue_actions(run: Path) -> dict:
+    """Score the selected cases in a native action capture using raw immutable asset and observation data."""
+    run = Path(run).resolve()
+    plan = read_json(bounded(run, "plan.json"))
+    check(plan["schema"] == "openbeam.tissue-action-run/1", "expected native tissue action run plan")
+    validate(plan["suite"])
+    selected = plan["selected"]
+    all_ids = {c["id"] for c in plan["suite"]["cases"]}
+    check(isinstance(selected, list) and selected and len(set(selected)) == len(selected) and not set(selected) - all_ids,
+          "invalid selected cases")
+    hosts = plan["hosts"]
+    check(set(hosts) == {"executable_sha256", "terrain_sha256"} and all(isinstance(v, str) and
+          re.fullmatch("[0-9a-f]{64}", v) for v in hosts.values()), "invalid host or terrain identity")
+    cases = {}
+    for case in plan["suite"]["cases"]:
+        if case["id"] not in selected:
+            continue
+        name = case["asset"]
+        try:
+            entry = plan["assets"][name]
+            check(bool(entry.get("package_sha256")), entry.get("error", "missing prepared package"))
+            spec = plan["suite"]["assets"][name]
+            archive = bounded(run, "assets", name, "asset.zip")
+            manifest = bounded(run, "assets", name, "objects.json") if "material" in spec else None
+            asset = read_material(archive, manifest)
+            check(asset["package_sha256"] == entry["package_sha256"], "prepared asset digest mismatch")
+            if "material" in spec:
+                with ZipFile(archive) as z:
+                    parameters = member(z, "vehicles/so101_foam/tissue_parameters.json")
+                check(parameters["damping_ratio"] == spec.get("damping_ratio", .25)
+                      and parameters["failure_strain"] == spec.get("failure_strain"), "asset material settings differ from plan")
+            drop = case["action"] == "drop"
+            path = bounded(run, "cases", case["id"], "contact.json" if drop else "grasp-report.json")
+            raw = read_json(path)
+            check(raw["package_sha256"] == asset["package_sha256"] and all(raw[k] == v for k, v in hosts.items()),
+                  "native actor package, host or terrain differs from run inputs")
+            result = drop_result(raw, asset) if drop else grasp_result(raw, case, asset, archive)
+            result.update(package_sha256=asset["package_sha256"], raw=path.relative_to(run).as_posix(), raw_sha256=digest(path))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, BadZipFile) as error:
+            result = {"status": "unmeasured", "stable": "unmeasured", "reason": str(error)}
+        cases[case["id"]] = result
+    return {"schema": "v2e.tissue-action-score/1", "cases": cases, **summarize(plan, cases)}

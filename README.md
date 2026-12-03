@@ -179,7 +179,9 @@ The scorer compares a run or world package with the reconstruction:
 openbeam-v2e score runs/one --scene scene.json --reconstruction world/
 ```
 
-Guide: [Scoring](docs/scoring.md).
+The same command scores a recorded tissue action bundle with `--profile tissue-actions`, or a
+submitted OpenBeam object against a RoboSimReady reference case with `--profile robosimready`.
+Each profile names the evidence it measures. [Scoring guide](docs/scoring.md)
 
 ### 7. Using it from AI agents
 
@@ -276,8 +278,8 @@ Latest measurements and reproduction commands: [Validation and remaining gates](
 
 - Footage from a single camera that stays where it is; panning, tilting, zooming and lens
   distortion are handled.
-- Vehicles and props are tracked as rigid bodies. The engine still simulates deformation, but
-  V2E neither reconstructs nor scores it yet.
+- Footage reconstruction tracks vehicles and props as rigid bodies. The tissue-action profile
+  measures deformation and recovery from recorded native node and contact telemetry.
 - Annotation is assisted: a prompt on at least one frame per moving object, or a detection model.
 - Control goes through actuators only: inputs plus whatever channels a connector declares.
 

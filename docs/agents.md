@@ -10,7 +10,7 @@ drive the pipeline the same way.
 | `compile` | 3 | Scene (plus templates) to a `v2e.package/1` request, then to the target connector's `compiled.json`. |
 | `run` | 4-5 | Negotiate a plan or an itemised refusal, install, spawn at rest, run one program per controlled actor, write the run directory (plan, ledger, rows, `run.json`). |
 | `export` | 5 | A run as a world package on the footage's timeline, seen through the reconstructed camera. |
-| `score` | 6 | A run against its reconstruction and scene. |
+| `score` | 6 | Score a run against its reconstruction, a recorded tissue action bundle, or a RoboSimReady object submission. |
 | `inspect` | any | Summarise a run (validity, claim class, ledger audit replay), a scene (and whether each configured connector can run it), a compiled scene or a report; describe a connector; or, with no arguments, list connectors and the steps this installation has. |
 | `bench` | 8 | `repeat`: run one plan N times and report measured repeatability. `synth`: the synthetic benchmark. |
 
@@ -29,6 +29,7 @@ openbeam-v2e inspect runs/one                          # validity, claim class, 
 openbeam-v2e audit runs/one
 openbeam-v2e export runs/one --reference world --out runs/one-world
 openbeam-v2e score runs/one --scene scene.json --reconstruction world
+openbeam-v2e score runs/tissue --profile tissue-actions --out scores/tissue.json
 openbeam-v2e bench repeat --scene scene.json --programs programs.json --out bench -n 9
 ```
 
@@ -53,6 +54,13 @@ client that reads an `mcpServers` map:
 
 Tool results carry the JSON answer as `structuredContent` and as a text block. A failed step is
 a result with `isError: true`.
+
+The `score` tool defaults to the `worlds` profile. To score a tissue bundle, pass
+`{"run":"runs/tissue","profile":"tissue-actions","out":"scores/tissue.json"}`. For an object
+submission, set `profile` to `robosimready` and supply `run`, `case_id`, and `benchmark_checkout`.
+The optional `benchmark_data`, `objects`, and `grasp_report` paths have the same meaning as their
+CLI flags. The score lives in the response's `score` field and in the optional output file.
+The MCP workspace must contain each input, including the benchmark checkout. [Scoring profiles](scoring.md)
 
 ### Safety rules
 

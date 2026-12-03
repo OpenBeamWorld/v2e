@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: 2026 OpenBeam, LLC
+# SPDX-License-Identifier: Apache-2.0
+import copy
+import itertools
+import json
+import math
+from pathlib import Path
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+from openbeam_v2e.score import tissue_actions as suite
+
+
+def sample(width, phase, loaded):
+    return {"phase": phase, "body": {"nodes": {"a": (5, 6, 7), "b": (5, 6 + width, 7)}},
+            "label": {"solver_two_pad": loaded, "solver_pad_force_n": {"fixed": float(loaded), "moving": 1.}}}
+
+
+class TissueActions(unittest.TestCase):
+    def setUp(self):
+        self.spec = {"schema": "openbeam.tissue-actions/1", "assets": {
+            "layered": {"material": "tissue.json", "damping_ratio": .25},
+            "coupled": {"assembly": "a.json"}, "fragile": {"material": "f.json", "failure_strain": .001}},
+            "cases": [
+                {"id": "layered-squeeze", "asset": "layered", "action": "squeeze", "markers": ["f000","f100"]},
+                {"id": "layered-pickup", "asset": "layered", "action": "pickup"},
+                {"id": "coupled-drop", "asset": "coupled", "action": "drop"},
+                {"id": "fragile-drop", "asset": "fragile", "action": "drop", "control": "fracture"}]}
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_partial_and_unavailable_cases_stay_in_denominator(self):
+        p = {"suite": self.spec, "selected": ["layered-squeeze", "layered-pickup", "fragile-drop"]}
+        rows = {"layered-squeeze": {"status": "passed", "stable": "passed"},
+                "layered-pickup": {"status": "unmeasured", "stable": "unmeasured"},
+                "fragile-drop": {"status": "failed", "stable": "failed",
+                                "native": {"gates": {"native_load": "passed"}, "contact_reasons": ["broken_beams"],
+                                           "drop_measurements": {"final_broken_beams": 12}}}}
+        r = suite.summarize(p, rows)
+        self.assertEqual(r["scope"], "selected")
+        self.assertEqual(r["action_runs"], dict(passed=1, failed=0, unmeasured=1, total=2, success_rate=.5))
+        self.assertEqual(r["stable_assets"]["unmeasured"], 1)
+        self.assertEqual(r["fracture_controls"], dict(confirmed=1, total=1))
+        del rows["fragile-drop"]["native"]["gates"]["native_load"]
+        self.assertEqual(suite.summarize(p, rows)["fracture_controls"]["confirmed"], 0)
+
+    def test_configuration_refuses_duplicate_or_unexecutable_cases(self):
+        suite.validate(self.spec)
+        for case in (dict(id="layered-squeeze", asset="layered", action="drop"),
+                     dict(id="../case", asset="layered", action="drop"),
+                     dict(id="case", asset="coupled", action="pickup"),
+                     dict(id="case", asset="layered", action="squeeze", markers=["x", "x"])):
+            with self.subTest(case=case):
+                spec = copy.deepcopy(self.spec)
+                spec["cases"].append(case)
+                with self.assertRaises(ValueError):
+                    suite.validate(spec)
+
+    def test_squeeze_is_material_relative_and_recovery_includes_overshoot(self):
+        report = {"initial_object": {"nodes": {"a": [0, 0, 0], "b": [1, 0, 0]}},
+                  "samples": [sample(.01, "close", False), sample(.75, "hold", True),
+                              *[sample(1.025, "retreat", False) for _ in range(10)]]}
+        r = suite.marker_response(report, ["a", "b"])
+        self.assertEqual(r["loaded_samples"], 1)
+        self.assertAlmostEqual(r["compression_fraction"], .25)
+        self.assertAlmostEqual(r["recovery_fraction"], .9)
+        report["samples"][1]["label"]["solver_pad_force_n"]["moving"] = 0
+        r = suite.marker_response(report, ["a", "b"])
+        self.assertIsNone(r["compression_fraction"])
+        self.assertIsNone(r["recovery_fraction"])
+
+    def test_pickup_requires_the_whole_terminal_hold(self):
+        holds = [{"phase": "lift_hold", "label": {"object_rise_m": .049}} for _ in range(12)]
+        holds[-7]["label"]["object_rise_m"] = .039
+        holds[0]["label"]["object_rise_m"] = 0.
+        r = suite.pickup_response({"samples": holds})
+        self.assertEqual(r["hold_samples"], 10)
+        self.assertAlmostEqual(r["min_travel_fraction"], .78)
+        with self.assertRaises(ValueError):
+            suite.pickup_response({"samples": holds[:8]})
+
+    def test_signed_volume_under_rigid_motion_inversion_and_collapse(self):
+        shape = [2, 1, 1]
+        rest = {"f%d%d%d" % (i, j, k): (.2*i, .1*j, .1*k)
+                for i, j, k in itertools.product(range(3), range(2), range(2))}
+        orbit = {n: (-y - 7, x + 11, z + 10) for n, (x, y, z) in rest.items()}
+        r = suite.volume_integrity(shape, rest, orbit)
+        self.assertEqual(r["tetrahedra"], 12)
+        self.assertAlmostEqual(r["rest_volume_m3"], .004)
+        self.assertAlmostEqual(r["volume_change_fraction"], 0)
+        self.assertEqual(r["inverted_fraction"], 0)
+        mirror = {n: (-x, y, z) for n, (x, y, z) in rest.items()}
+        self.assertEqual(suite.volume_integrity(shape, rest, mirror)["inverted_fraction"], 1)
+        flat = {n: (x, y, 0) for n, (x, y, z) in rest.items()}
+        self.assertEqual(suite.volume_integrity(shape, rest, flat)["collapsed_tetrahedra"], 12)
+        for source, measured in ((flat, orbit), (rest, {}), (rest, dict(orbit, f000=(math.nan, 0, 0)))):
+            with self.assertRaises(ValueError):
+                suite.volume_integrity(shape, source, measured)
+
+    def capture_grasp(self):
+        """An analytic uniformly compressed cube assembled entirely inside the offline test."""
+        asset = self.root / "assets/layered"
+        case = self.root / "cases/layered-squeeze"
+        asset.mkdir(parents=True)
+        case.mkdir(parents=True)
+        rest = {"f%d%d%d" % p: [v*.05 for v in p] for p in itertools.product(range(2), repeat=3)}
+        beams = [(a,b) for a,b in itertools.combinations(rest, 2) if sum(x != y for x,y in zip(a,b)) == 1]
+        part = {"slotType":"main", "nodes":[["id","posX","posY","posZ"], {"nodeWeight":.01},
+                *[[n,*p] for n,p in rest.items()]], "beams":[["id1:","id2:"], *beams],
+                "triangles":[["id1:","id2:","id3:"], ["f000","f100","f010"]]}
+        sides = {"fixed":["gc00","gc01","gc10"], "moving":["mc00","mc01","mc10"]}
+        manifest = {"objects":[{"id":"object","label":"cube","body_names":["so101_foam"]}]}
+        (asset / "objects.json").write_text(json.dumps(manifest))
+        with ZipFile(asset / "asset.zip","w") as z:
+            z.writestr("vehicles/so101_foam/so101_foam.jbeam",json.dumps({"so101_foam":part}))
+            z.writestr("vehicles/so101/so101.jbeam",json.dumps({"so101":{
+                "triangles":[["id1:","id2:","id3:"], *sides.values()]}}))
+            z.writestr("vehicles/so101_foam/tissue_material.json",json.dumps({"shape_xyz":[1,1,1]}))
+            z.writestr("vehicles/so101_foam/tissue_parameters.json",json.dumps({"damping_ratio":.25,"failure_strain":None}))
+        digest = suite.digest(asset / "asset.zip")
+        hosts = {"executable_sha256":"a"*64,"terrain_sha256":"b"*64}
+        plan = {"schema":"openbeam.tissue-action-run/1","suite":self.spec,"selected":["layered-squeeze"],
+                "hosts":hosts,"assets":{"layered":{"package_sha256":digest}}}
+        (self.root / "plan.json").write_text(json.dumps(plan))
+        raw = dict(hosts, schema="openbeam.so101-native-grasp/1", physics_step_s=.0005, control_hz=20,
+                   package_sha256=digest, grip_target_rad=.45, close_seconds=3., grip_lead_rad=.02,
+                   tip_height_m=.009, probe_clearance_m=None, prompt_switches=False, robot=2,
+                   tissue_action="supported_squeeze_release", object="so101_foam.jbeam", verdict={"passed":False},
+                   samples=[])
+        for i, phase in enumerate(["initial"] + ["hover"]*60 + ["descend"]*60 + ["close"]*60 + ["hold"]*20
+                                  + ["release"]*40 + ["retreat"]*40):
+            loaded = phase in ("close","hold")
+            state = dict(sim_time=i*.05, physics_time=i*.05, physics_step=100*i, physics_steps=100*i,
+                         sim_mode="stepped", robot={"instance_id":2}, broken_beams=0)
+            p = {n:[x*(.8 if loaded else 1),y,z] for n,(x,y,z) in rest.items()}
+            pads = {n:[0.,0.,.1] for part in sides.values() for n in part}
+            contact = {"object_actor":1,"arm_actor":2,"nodes":{n:[0,0,0,0,0] for n in rest},
+                       "pads":{n:[1,1,1.,0,0] if loaded else [0,0,0,0,0] for n in pads}}
+            body = dict(nodes=p, node_count=8, beam_count=len(beams), pads=pads, broken_beams=0, arm_broken_beams=0,
+                        contact=contact, beam_stress={"beams":[[a,b,.5,5.] for a,b in beams]}, sim_time=i*.05)
+            if i:
+                raw["samples"].append(dict(phase=phase, body=body, state=state, label={"solver_two_pad":False}))
+            else:
+                raw.update(initial_clock=state, initial_object=body)
+        path = case / "grasp-report.json"
+        path.write_text(json.dumps(raw))
+        return raw, path
+
+    def test_standalone_action_replay_ignores_fabricated_summaries_and_checks_telemetry(self):
+        raw, path = self.capture_grasp()
+        (self.root / "results.json").write_text('{"passed":false}')
+        r = suite.score_tissue_actions(self.root)
+        self.assertTrue(r["passed"], str(r))
+        item = r["cases"]["layered-squeeze"]
+        self.assertAlmostEqual(item["squeeze"]["compression_fraction"], .2)
+        self.assertAlmostEqual(item["squeeze"]["recovery_fraction"], 1.)
+        for row in raw["samples"]:
+            row["label"]["solver_two_pad"] = True
+            for k in row["body"]["contact"]["pads"]:
+                row["body"]["contact"]["pads"][k] = [0,0,0,0,0]
+        raw["verdict"]["passed"] = True
+        path.write_text(json.dumps(raw))
+        item = suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]
+        self.assertEqual(item["status"], "failed")
+        self.assertEqual(item["squeeze"]["loaded_samples"], 0)
+        raw["samples"][1]["state"]["physics_steps"] += 1
+        path.write_text(json.dumps(raw))
+        self.assertEqual(suite.score_tissue_actions(self.root)["action_runs"]["unmeasured"], 1)
+
+    def test_missing_assets_or_escape_cannot_become_a_pass(self):
+        self.capture_grasp()
+        case = self.root / "assets/layered/asset.zip"
+        case.write_bytes(b"changed")
+        self.assertEqual(suite.score_tissue_actions(self.root)["action_runs"]["unmeasured"], 1)
+        with self.assertRaisesRegex(ValueError, "escapes run"):
+            suite.bounded(self.root, "..", "outside.json")
+
+    def test_drop_requires_actual_breaks_and_valid_clock_before_control_gets_credit(self):
+        asset = {"nodes":{"n":(0.,0.,0.)}, "counts":{"authored_nodes":8, "beams":12},"body":"fixture"}
+        raw = dict(schema="openbeam.object-contact/1", step_s=.0005, sample_interval_steps=100,
+                   body="fixture", expected_nodes=8, expected_beams=12, free_nodes=1, drop_m=.15, actor_id=1)
+        raw["samples"] = [dict(valid=True, actor_id=1, nodes=8, beams=12, physics_steps=i*100,
+                           ground_contact_nodes=int(i>0), ground_contact_force_n=.5 if i else 0., reset_count=0,
+                           broken_beams=int(i>=5), max_speed_mps=0., max_abs_beam_stress_n=0.,
+                           bottom_clearance_m=0. if i else .15) for i in range(61)]
+        item = suite.drop_result(raw,asset)
+        self.assertEqual(item["status"],"failed")
+        self.assertEqual(item["native"]["drop_measurements"]["first_observed_break_step"],500)
+        raw["samples"][-1]["max_speed_mps"] = float("nan")
+        with self.assertRaises(ValueError):
+            suite.drop_result(raw,asset)

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from openbeam_v2e import __version__
+from openbeam_v2e.schema.score import SCORE_PROFILES
 
 # (name, one-line help) in pipeline order.
 COMMANDS: tuple[tuple[str, str], ...] = (
@@ -32,7 +33,7 @@ COMMANDS: tuple[tuple[str, str], ...] = (
     ("compile", "compile scene + templates + a connector's content catalog into engine packages"),
     ("run", "run compiled packages through a connector and write a run directory"),
     ("export", "export a run as a world package in the reconstruction's format"),
-    ("score", "score a run against its reconstruction"),
+    ("score", "score reconstructed worlds, recorded tissue actions or a RoboSimReady object"),
     ("search", "search controller and initial-condition parameters against the score"),
     ("inspect", "summarise a world package, scene, run directory, report or connector"),
     ("bench", "run the repeatability bench or a benchmark"),
@@ -105,10 +106,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
 
     p = sub.add_parser("score", help=helps["score"], description=helps["score"])
-    p.add_argument("run")
-    p.add_argument("--scene")
-    p.add_argument("--reconstruction")
-    p.add_argument("--out")
+    p.add_argument("run", help="world or connector run directory, tissue action directory, or submitted JBeam ZIP")
+    p.add_argument("--profile", choices=SCORE_PROFILES, default="worlds")
+    p.add_argument("--scene", help="worlds: scene JSON with targets and phases")
+    p.add_argument("--reconstruction", help="worlds: reference world package")
+    p.add_argument("--case-id", help="robosimready: required object case identifier")
+    p.add_argument("--benchmark-checkout", help="robosimready: required checkout with data/benchmark/CHECKSUMS.json")
+    p.add_argument("--benchmark-data", help="robosimready: reference data directory")
+    p.add_argument("--objects", help="robosimready: external submitted objects.json")
+    p.add_argument("--grasp-report", help="robosimready: native gripper report for the submitted ZIP")
+    p.add_argument("--out", help="write the score to a JSON file or to score.json in a directory")
 
     p = sub.add_parser("inspect", help=helps["inspect"], description=helps["inspect"])
     p.add_argument("path", nargs="?")
@@ -236,8 +243,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _emit(call_tool(ctx, "export", {"run": args.run, "reference": args.reference, "out": args.out}))
         if args.command == "score":
             tool_args = {"run": args.run}
-            for key in ("scene", "reconstruction", "out"):
-                if getattr(args, key):
+            for key in ("profile", "scene", "reconstruction", "out", "case_id", "benchmark_checkout", "benchmark_data",
+                        "objects", "grasp_report"):
+                if getattr(args, key) is not None:
                     tool_args[key] = getattr(args, key)
             return _emit(call_tool(ctx, "score", tool_args))
         if args.command == "inspect":

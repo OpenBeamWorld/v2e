@@ -12,6 +12,63 @@ in-memory `World`. The reference defaults to the scene's world package. `score_w
 same on two `World` objects. The report is `v2e.score/1`; it works for any number and kind of
 objects and has no scene-specific constants.
 
+## Score profiles
+
+`openbeam-v2e score`, the MCP `score` tool and Python `score_run` share the same profile
+selection. The default `worlds` profile accepts `scene` and `reference` (`--reconstruction`
+on the CLI). The two profiles below accept recorded evidence directly and run offline.
+`--out FILE.json` writes the returned report. A directory receives `score.json`.
+The CLI and MCP also return a wrapper with the report in `score`. Its `ok` field means that
+the scorer ran successfully. Read the report for the outcome of the physical checks.
+
+| Profile | Input | Measurements |
+| --- | --- | --- |
+| `tissue-actions` | An OpenBeam action-run directory rooted at `plan.json` with its referenced packages and native samples | Per-action deformation, recovery, lift and settling, stable assets and fracture controls. Each selected case contributes to the report, including missing measurements. |
+| `robosimready` | An OpenBeam JBeam ZIP, an official object case ID and a local benchmark checkout | Object submission against the selected Object Real2Sim reference case. Geometry and physical evidence have separate measurements. |
+
+```sh
+openbeam-v2e score runs/tissue --profile tissue-actions --out scores/tissue.json
+openbeam-v2e score submissions/pink_sponge.zip --profile robosimready \
+    --case-id input_3d_001 --benchmark-checkout RoboSimReady \
+    --benchmark-data extracted-data --out scores/sponge.json
+```
+
+The RoboSimReady benchmark checkout supplies `data/benchmark/CHECKSUMS.json` for verifying
+reference data. `--benchmark-data` names the directory containing `benchmark/objects/` and
+defaults to `data/` in the checkout. The `v2e.robosimready-deformable/1` report measures reference dimensions and, where
+available, surface geometry. A grasp report adds within-run deformation relative to the
+submitted object's initial shape.
+`--objects` supplies an external submission manifest, and `--grasp-report` supplies a
+recorded gripper trial for the submitted package. V2E reads these inputs locally.
+
+The geometry report compares principal-axis extents in metres. A zero reference
+extent, such as sheet thickness, is omitted from relative error. V2E samples
+20,000 area-weighted points on the collision surface and registers them to the
+case's mesh or point cloud. It reports symmetric Chamfer distance, RMSE and the
+5 mm F-score. The scale-free distances allow a separate uniform rescaling.
+Package and frozen-reference hashes identify the inputs. Within-run deformation
+fits each frame's named nodes to the initial native shape and reports the 95th
+percentile residual in metres and as a fraction of the initial extent.
+
+On the public `input_3d_001` sponge, an OpenBeam package with visually estimated
+80 × 45 × 35 mm dimensions produced 21.21% mean size error, 6.26 mm Chamfer
+distance and a 0.4603 F-score. All three matched the published evaluator on the
+same geometry. Those figures describe the surface and size of that submission.
+[Dataset and per-source licensing](https://huggingface.co/datasets/RoboSimReady/benchmark),
+[reference scoring implementation](https://github.com/RoboSimReady/code/tree/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/objects)
+
+```python
+from openbeam_v2e.score import score_run
+
+actions = score_run("runs/tissue", profile="tissue-actions", out="scores/tissue.json")
+obj = score_run("submissions/pink_sponge.zip", profile="robosimready",
+                case_id="input_3d_001", benchmark_checkout="RoboSimReady", benchmark_data="extracted-data")
+```
+
+The tissue profile produces `v2e.tissue-action-score/1` and keeps a missing native measurement
+visible as `unmeasured`. The physical actions are an OpenBeam adaptation of everyday-object
+tests. They use the suite and denominator recorded in the bundle.
+
 ## What is measured
 
 | Block | Contents |

@@ -33,7 +33,7 @@ import numpy as np
 from openbeam_v2e import __version__
 from openbeam_v2e.schema import jsonio
 from openbeam_v2e.schema.scene import Scene, load_scene
-from openbeam_v2e.schema.score import SCORE_SCHEMA, SCORE_SCHEMA_ID
+from openbeam_v2e.schema.score import SCORE_PROFILES, SCORE_SCHEMA, SCORE_SCHEMA_ID
 from openbeam_v2e.schema.validate import check
 from openbeam_v2e.score.attitude import attitude_error
 from openbeam_v2e.score.claims import claim_block
@@ -466,14 +466,8 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def score_run(run: str | Path | World, reference: str | Path | World | None = None,
-              scene: str | Path | Scene | None = None, out: str | Path | None = None,
-              run_info: Mapping[str, Any] | None = None, options: ScoreOptions = ScoreOptions()) -> dict[str, Any]:
-    """Score a run (world package directory, connector run directory or :class:`World`).
-
-    ``reference`` defaults to the scene's world package. The report is written to ``out`` (a
-    ``.json`` path, or a directory that receives ``score.json``) when given.
-    """
+def _score_world_run(run: str | Path | World, reference: str | Path | World | None, scene: str | Path | Scene | None,
+                     run_info: Mapping[str, Any] | None, options: ScoreOptions) -> dict[str, Any]:
     from openbeam_v2e.world.io import read_world
 
     scene_obj = scene if isinstance(scene, Scene) or scene is None else load_scene(scene)
@@ -496,7 +490,53 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
               "reference": str(reference) if not isinstance(reference, World) else "<memory>",
               "scene_sha256": scene_obj.sha256() if scene_obj is not None else None,
               "reference_kind": ref_world.kind, "run_kind": run_world.kind}
-    report = score_worlds(ref_world, run_world, scene_obj, info, options, inputs)
+    return score_worlds(ref_world, run_world, scene_obj, info, options, inputs)
+
+
+def score_run(run: str | Path | World, reference: str | Path | World | None = None,
+              scene: str | Path | Scene | None = None, out: str | Path | None = None,
+              run_info: Mapping[str, Any] | None = None, options: ScoreOptions = ScoreOptions(), *,
+              profile: str = "worlds", case_id: str | None = None, benchmark_checkout: str | Path | None = None,
+              benchmark_data: str | Path | None = None, objects: str | Path | None = None,
+              grasp_report: str | Path | None = None) -> dict[str, Any]:
+    """Score worlds, a native tissue action directory, or a RoboSimReady object submission.
+
+    The default ``worlds`` profile uses a connector run, world package, or :class:`World`.
+    Its ``reference`` defaults to the scene's world package. Each profile writes its exact
+    returned report to ``out`` (a ``.json`` path, or a directory receiving ``score.json``).
+    """
+    if profile not in SCORE_PROFILES:
+        raise ValueError(f"unknown score profile {profile!r}; choose from {SCORE_PROFILES}")
+    benchmark_args = {"case_id": case_id, "benchmark_checkout": benchmark_checkout, "benchmark_data": benchmark_data,
+                      "objects": objects, "grasp_report": grasp_report}
+    if profile != "robosimready" and any(value is not None for value in benchmark_args.values()):
+        supplied = ", ".join(key for key, value in benchmark_args.items() if value is not None)
+        raise ValueError(f"{supplied} requires the robosimready profile")
+    if profile == "worlds":
+        report = _score_world_run(run, reference, scene, run_info, options)
+    else:
+        if reference is not None or scene is not None or run_info is not None or options != ScoreOptions():
+            raise ValueError("reference, scene, run_info and ScoreOptions apply only to the worlds profile")
+        if not isinstance(run, (str, Path)):
+            raise ValueError(f"{profile} needs a path to recorded evidence")
+        path = Path(run)
+        if profile == "tissue-actions":
+            if not path.is_dir():
+                raise ValueError("tissue-actions needs an action run directory containing plan.json")
+            from openbeam_v2e.score.tissue_actions import score_tissue_actions
+
+            report = score_tissue_actions(path)
+        else:
+            if not isinstance(case_id, str) or not case_id.strip() or benchmark_checkout is None:
+                raise ValueError("robosimready requires case_id and benchmark_checkout")
+            if not path.is_file():
+                raise ValueError("robosimready needs a submitted object ZIP file")
+            from openbeam_v2e.score.robosimready import score_robosimready
+
+            report = score_robosimready(path, case_id=case_id, benchmark_checkout=Path(benchmark_checkout),
+                                        benchmark_data=Path(benchmark_data) if benchmark_data is not None else None,
+                                        objects=Path(objects) if objects is not None else None,
+                                        grasp_report=Path(grasp_report) if grasp_report is not None else None)
     if out is not None:
         target = Path(out)
         if target.suffix != ".json":

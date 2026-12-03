@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["SCORE_SCHEMA_ID", "REPEAT_SCHEMA_ID", "CLAIM_CLASSES", "SCORE_SCHEMA", "REPEAT_SCHEMA"]
+__all__ = ["SCORE_PROFILES", "SCORE_SCHEMA_ID", "REPEAT_SCHEMA_ID", "CLAIM_CLASSES", "SCORE_SCHEMA", "REPEAT_SCHEMA"]
 
+SCORE_PROFILES = ("worlds", "tissue-actions", "robosimready")
 SCORE_SCHEMA_ID = "v2e.score/1"
 REPEAT_SCHEMA_ID = "v2e.score_repeat/1"
 CLAIM_CLASSES = ("native", "emulated", "scripted", "incomplete", "test_double", "unknown")

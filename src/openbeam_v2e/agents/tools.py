@@ -42,6 +42,7 @@ from openbeam_v2e.backends.base import (
     to_jsonable,
 )
 from openbeam_v2e.backends.harness import RunDirectoryError, audit_run, execute, load_run, negotiate, repeat_runs
+from openbeam_v2e.schema.score import SCORE_PROFILES
 
 __all__ = ["ToolSpec", "ToolFailure", "AgentContext", "TOOLS", "tool_specs", "call_tool", "validate_arguments"]
 
@@ -85,7 +86,7 @@ class AgentContext:
         if path is None:
             return None
         try:
-            return str(Path(path).resolve().relative_to(self.root))
+            return Path(path).resolve().relative_to(self.root).as_posix()
         except ValueError:
             return str(path)
 
@@ -396,15 +397,32 @@ def _export(ctx: AgentContext, args: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _score(ctx: AgentContext, args: Mapping[str, Any]) -> Mapping[str, Any]:
-    run_dir = ctx.path(args["run"], must_exist=True, name="run")
+    run = ctx.path(args["run"], must_exist=True, name="run")
+    profile = args.get("profile", "worlds")
+    if profile != "worlds" and not steps.accepts("score", "profile"):
+        raise ToolFailure("step_unavailable", f"the installed score_run does not support profile {profile!r}",
+                          {"needs": "openbeam_v2e.score:score_run(profile=...)"})
     scene = ctx.path(args["scene"], must_exist=True, name="scene") if "scene" in args else None
     reconstruction = (ctx.path(args["reconstruction"], must_exist=True, name="reconstruction")
                       if "reconstruction" in args else None)
     out = ctx.path(args["out"], name="out") if "out" in args else None
-    result = steps.call_step("score", run_dir=run_dir, run=run_dir, scene=scene, scene_path=scene,
-                             reconstruction=reconstruction, reference=reconstruction,
-                             reference_dir=reconstruction, out=out, out_path=out)
-    return {"ok": True, "run": ctx.show(run_dir), "score": _jsonable(result)}
+    if out is not None and out.suffix != ".json":
+        ctx.path(str(out / "score.json"), name="out")
+    benchmark = {key: ctx.path(args[key], must_exist=True, name=key) for key in
+                 ("benchmark_checkout", "benchmark_data", "objects", "grasp_report") if key in args}
+    if "case_id" in args:
+        benchmark["case_id"] = args["case_id"]
+    if benchmark and profile != "robosimready":
+        raise ToolFailure("bad_arguments", f"{', '.join(benchmark)} requires the robosimready profile")
+    try:
+        result = steps.call_step("score", run_dir=run, run=run, scene=scene, scene_path=scene,
+                                 reconstruction=reconstruction, reference=reconstruction, reference_dir=reconstruction,
+                                 out=out, out_path=out, profile=profile, **benchmark)
+    except ValueError as exc:
+        if profile == "worlds":
+            raise
+        raise ToolFailure("bad_arguments", str(exc)) from None
+    return {"ok": True, "run": ctx.show(run), "score": _jsonable(result)}
 
 
 def _inspect_scene(ctx: AgentContext, data: Mapping[str, Any]) -> dict[str, Any]:
@@ -581,12 +599,18 @@ TOOLS: tuple[ToolSpec, ...] = (
         _export),
     ToolSpec(
         "score", "Score a run",
-        "Step 6. Score a run against its reconstruction and scene: per-object trajectory error, event timing, "
-        "silhouette and attitude match with sigmas, per phase, with the claim class.",
+        "Step 6. Compare a run with reconstructed worlds, score recorded tissue actions, or evaluate an object "
+        "submission against a RoboSimReady case. Select a profile for the supplied evidence.",
         {"type": "object", "additionalProperties": False, "required": ["run"], "properties": {
-            "run": {**_PATH, "description": "A run directory."},
-            "scene": {**_PATH, "description": "The v2e.scene/1 file (targets, phases)."},
-            "reconstruction": {**_PATH, "description": "The reconstructed world package."},
+            "run": {**_PATH, "description": "World or connector run directory, tissue action directory, or submitted JBeam ZIP."},
+            "profile": {"type": "string", "enum": list(SCORE_PROFILES), "default": "worlds"},
+            "scene": {**_PATH, "description": "Worlds profile: the v2e.scene/1 file (targets, phases)."},
+            "reconstruction": {**_PATH, "description": "Worlds profile: the reconstructed world package."},
+            "case_id": {**_PATH, "description": "RoboSimReady object case identifier (required for robosimready)."},
+            "benchmark_checkout": {**_PATH, "description": "RoboSimReady checkout containing the benchmark checksum catalog (required)."},
+            "benchmark_data": {**_PATH, "description": "RoboSimReady reference data directory."},
+            "objects": {**_PATH, "description": "RoboSimReady external submitted objects.json."},
+            "grasp_report": {**_PATH, "description": "RoboSimReady native gripper evidence for the submitted ZIP."},
             "out": {**_PATH, "description": "Where to write the score JSON."},
         }},
         _score),
