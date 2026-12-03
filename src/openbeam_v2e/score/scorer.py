@@ -498,7 +498,7 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
               run_info: Mapping[str, Any] | None = None, options: ScoreOptions = ScoreOptions(), *,
               profile: str = "worlds", case_id: str | None = None, benchmark_checkout: str | Path | None = None,
               benchmark_data: str | Path | None = None, objects: str | Path | None = None,
-              grasp_report: str | Path | None = None) -> dict[str, Any]:
+              grasp_report: str | Path | None = None, track: str | None = None, engine: str | None = None) -> dict[str, Any]:
     """Score worlds, a native tissue action directory, or a RoboSimReady object submission.
 
     The default ``worlds`` profile uses a connector run, world package, or :class:`World`.
@@ -509,7 +509,11 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         raise ValueError(f"unknown score profile {profile!r}; choose from {SCORE_PROFILES}")
     benchmark_args = {"case_id": case_id, "benchmark_checkout": benchmark_checkout, "benchmark_data": benchmark_data,
                       "objects": objects, "grasp_report": grasp_report}
-    if profile != "robosimready" and any(value is not None for value in benchmark_args.values()):
+    if profile != "robosimready-suite" and (track is not None or engine is not None):
+        raise ValueError("track and engine filters require the robosimready-suite profile")
+    if profile == "robosimready-suite" and any(v is not None for k, v in benchmark_args.items() if k != "benchmark_checkout"):
+        raise ValueError("robosimready-suite accepts benchmark_checkout, track and engine")
+    if profile not in ("robosimready", "robosimready-suite") and any(value is not None for value in benchmark_args.values()):
         supplied = ", ".join(key for key, value in benchmark_args.items() if value is not None)
         raise ValueError(f"{supplied} requires the robosimready profile")
     if profile == "worlds":
@@ -520,7 +524,13 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         if not isinstance(run, (str, Path)):
             raise ValueError(f"{profile} needs a path to recorded evidence")
         path = Path(run)
-        if profile == "tissue-actions":
+        if profile == "robosimready-suite":
+            if benchmark_checkout is None:
+                raise ValueError("robosimready-suite requires benchmark_checkout")
+            from openbeam_v2e.score.robosimready_suite import score_robosimready_suite
+
+            report = score_robosimready_suite(path, benchmark_checkout=benchmark_checkout, track=track, engine=engine)
+        elif profile == "tissue-actions":
             if not path.is_dir():
                 raise ValueError("tissue-actions needs a native run directory containing plan.json or readiness.json")
             from openbeam_v2e.score.tissue_actions import score_tissue_actions

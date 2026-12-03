@@ -25,6 +25,7 @@ the scorer ran successfully. Read the report for the outcome of the physical che
 | --- | --- | --- |
 | `tissue-actions` | An OpenBeam action suite (`plan.json`) or tissue repair trial (`readiness.json`), including its packages and native samples | The suite measures deformation, recovery, lift, settling and fracture controls. The repair trial scores each recorded attempt. Missing measurements remain visible. |
 | `robosimready` | An OpenBeam JBeam ZIP, an official object case ID and a local benchmark checkout | Object submission against the selected Object Real2Sim reference case. Geometry and physical evidence have separate measurements. |
+| `robosimready-suite` | One cohort of existing official evaluator `report.json` files and the frozen benchmark manifest/protocols | Report coverage, measured outcomes, geometry and task success grouped by upstream engine and track. |
 
 ```sh
 openbeam-v2e score runs/tissue --profile tissue-actions --out scores/tissue.json
@@ -120,6 +121,18 @@ uncertainty it should be judged against, squared, and averaged. Position and att
 the reference's median sigma (at least 5 cm and 2 deg), event timing uses the event's sigma,
 and coverage gaps, objects missing from the run and target z-scores add their own terms.
 Search ranks candidates by the median objective over repeats.
+
+## Official RoboSimReady report cohorts
+
+```sh
+openbeam-v2e score reports/one-agent-one-budget --profile robosimready-suite \
+  --benchmark-checkout /path/to/RoboSimReady-code --track objects --engine mujoco \
+  --out scores/official-objects.json
+```
+
+The input directory contains one agent, budget and repetition group. The importer finds official `report.json` files recursively. Supply separate directories for other groups. Multiple reports for the same item, track and engine are ambiguous and rejected. Omitting the two filters produces separate rows for every track and engine in the release. The checkout's `data/benchmark/MANIFEST.json`, `CHECKSUMS.json` and frozen protocols suffice for import. V2E checks the protocol files against the manifest, recomputes the canonical SHA-256 of each selected item protocol and binds each report to its item, engine version and protocol hash.
+
+The `v2e.robosimready-suite/1` report lists every missing manifest ID. An observed pass fraction divides by items with that measurement. A confirmed-pass fraction divides by all manifest items. Reconstruction failures, evaluator errors and absent reports remain distinguishable. For objects and scenes, V2E recounts task rows by their upstream status and checks the recorded summaries. End-to-end task success divides passes by all reported task rows, and conditional success removes reconstruction-failure rows from that denominator. A skipped task or missing item supplies no task rows. Geometry means record their own measured-item counts. Demo replay passes require all three recorded checks for contact points, free space and replay outcome. No cross-engine aggregate is defined. [Official frozen protocol implementation](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/common/frozen.py) · [Upstream task denominator rules](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/common/tasks.py)
 
 ## Honesty rules
 

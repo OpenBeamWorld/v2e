@@ -108,10 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("score", help=helps["score"], description=helps["score"])
     p.add_argument("run", help="world or connector run directory, tissue action directory, or submitted JBeam ZIP")
     p.add_argument("--profile", choices=SCORE_PROFILES, default="worlds")
+    p.add_argument("--track", choices=("scenes", "objects", "demos"), help="robosimready-suite: limit cohort to one track")
+    p.add_argument("--engine", help="robosimready-suite: limit cohort to one engine in the benchmark manifest")
     p.add_argument("--scene", help="worlds: scene JSON with targets and phases")
     p.add_argument("--reconstruction", help="worlds: reference world package")
     p.add_argument("--case-id", help="robosimready: required object case identifier")
-    p.add_argument("--benchmark-checkout", help="robosimready: required checkout with data/benchmark/CHECKSUMS.json")
+    p.add_argument("--benchmark-checkout", help="RoboSimReady checkout with the frozen benchmark manifest and checksums")
     p.add_argument("--benchmark-data", help="robosimready: reference data directory")
     p.add_argument("--objects", help="robosimready: external submitted objects.json")
     p.add_argument("--grasp-report", help="robosimready: native gripper report for the submitted ZIP")
@@ -243,7 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _emit(call_tool(ctx, "export", {"run": args.run, "reference": args.reference, "out": args.out}))
         if args.command == "score":
             tool_args = {"run": args.run}
-            for key in ("profile", "scene", "reconstruction", "out", "case_id", "benchmark_checkout", "benchmark_data",
+            for key in ("profile", "scene", "reconstruction", "out", "case_id", "benchmark_checkout", "benchmark_data", "track", "engine",
                         "objects", "grasp_report"):
                 if getattr(args, key) is not None:
                     tool_args[key] = getattr(args, key)

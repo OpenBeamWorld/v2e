@@ -412,7 +412,10 @@ def _score(ctx: AgentContext, args: Mapping[str, Any]) -> Mapping[str, Any]:
                  ("benchmark_checkout", "benchmark_data", "objects", "grasp_report") if key in args}
     if "case_id" in args:
         benchmark["case_id"] = args["case_id"]
-    if benchmark and profile != "robosimready":
+    for key in ("track", "engine"):
+        if key in args:
+            benchmark[key] = args[key]
+    if benchmark and profile not in ("robosimready", "robosimready-suite"):
         raise ToolFailure("bad_arguments", f"{', '.join(benchmark)} requires the robosimready profile")
     try:
         result = steps.call_step("score", run_dir=run, run=run, scene=scene, scene_path=scene,
@@ -604,6 +607,8 @@ TOOLS: tuple[ToolSpec, ...] = (
         {"type": "object", "additionalProperties": False, "required": ["run"], "properties": {
             "run": {**_PATH, "description": "World or connector run directory, tissue action directory, or submitted JBeam ZIP."},
             "profile": {"type": "string", "enum": list(SCORE_PROFILES), "default": "worlds"},
+            "track": {"type": "string", "enum": ["scenes", "objects", "demos"], "description": "Official report cohort track filter."},
+            "engine": {"type": "string", "description": "Official report cohort engine filter."},
             "scene": {**_PATH, "description": "Worlds profile: the v2e.scene/1 file (targets, phases)."},
             "reconstruction": {**_PATH, "description": "Worlds profile: the reconstructed world package."},
             "case_id": {**_PATH, "description": "RoboSimReady object case identifier (required for robosimready)."},
