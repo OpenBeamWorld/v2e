@@ -23,7 +23,7 @@ the scorer ran successfully. Read the report for the outcome of the physical che
 
 | Profile | Input | Measurements |
 | --- | --- | --- |
-| `tissue-actions` | An OpenBeam action-run directory rooted at `plan.json` with its referenced packages and native samples | Per-action deformation, recovery, lift and settling, stable assets and fracture controls. Each selected case contributes to the report, including missing measurements. |
+| `tissue-actions` | An OpenBeam action suite (`plan.json`) or tissue repair trial (`readiness.json`), including its packages and native samples | The suite measures deformation, recovery, lift, settling and fracture controls. The repair trial scores each recorded attempt. Missing measurements remain visible. |
 | `robosimready` | An OpenBeam JBeam ZIP, an official object case ID and a local benchmark checkout | Object submission against the selected Object Real2Sim reference case. Geometry and physical evidence have separate measurements. |
 
 ```sh
@@ -68,6 +68,11 @@ obj = score_run("submissions/pink_sponge.zip", profile="robosimready",
 The tissue profile produces `v2e.tissue-action-score/1` and keeps a missing native measurement
 visible as `unmeasured`. The physical actions are an OpenBeam adaptation of everyday-object
 tests. They use the suite and denominator recorded in the bundle.
+
+Point the same command at a directory created by OpenBeam's `run_tissue_readiness.py`
+to score a single phantom's original and repaired attempts. That report uses
+`v2e.tissue-readiness-score/1`. Fracture observations include the physics step
+and source-node pair when the recorder identified individual beams.
 
 ## What is measured
 

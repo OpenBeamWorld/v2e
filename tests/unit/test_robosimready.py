@@ -67,6 +67,21 @@ def test_reference_cannot_escape_case_and_manifests_must_agree(tmp_path):
         score_robosimready(z, case_id="../other", benchmark_checkout=tmp_path)
 
 
+def test_legacy_identity_is_explicit_and_cannot_override_a_manifest(tmp_path):
+    full = package(tmp_path / "full.zip")
+    with pytest.raises(ValueError, match="expected body"):
+        read_material(full, expected_body="other")
+    legacy = tmp_path / "legacy.zip"
+    with ZipFile(full) as source, ZipFile(legacy, "w") as target:
+        jbeam = "vehicles/sheet/sheet.jbeam"
+        target.writestr(jbeam, source.read(jbeam))
+    with pytest.raises(ValueError, match="objects.json"):
+        read_material(legacy)
+    assert read_material(legacy, expected_body="sheet")["body"] == "sheet"
+    with pytest.raises(ValueError, match="identifier"):
+        read_material(legacy, expected_body="../outside")
+
+
 def test_frozen_mesh_and_cloud_readers():
     raw = b"v 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nf -4 -3 -2 -1\n"
     observed = _reference_points(Path("sheet.obj"), raw)

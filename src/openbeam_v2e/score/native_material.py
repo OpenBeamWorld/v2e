@@ -47,8 +47,10 @@ def _rows(part, section, header):
             raise ValueError(f"invalid native {section} row")
 
 
-def read_material(package: Path, objects: Path | None = None) -> dict:
+def read_material(package: Path, objects: Path | None = None, *, expected_body: str | None = None) -> dict:
     """Validate identity and free connectivity. Disconnected fixed camera mounts carry no material."""
+    if expected_body is not None and (not isinstance(expected_body, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", expected_body)):
+        raise ValueError("expected_body must be a native actor identifier")
     with Path(package).open("rb") as stream:
         digest = hashlib.sha256()
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -58,11 +60,16 @@ def read_material(package: Path, objects: Path | None = None) -> dict:
             with ZipFile(stream) as archive:
                 embedded = _identity(_member(archive, "objects.json")) if "objects.json" in archive.namelist() else None
                 identity = _identity(jsonio.load(objects)) if objects else embedded
+                if identity is None and expected_body is not None:
+                    # The legacy SO-101 receipt identifies its foam slot without a manifest.
+                    identity = (expected_body, expected_body)
                 if identity is None:
                     raise ValueError("supply objects.json for a package with no embedded object manifest")
                 if embedded is not None and identity != embedded:
                     raise ValueError("external and embedded object manifests disagree")
                 body, label = identity
+                if expected_body is not None and body != expected_body:
+                    raise ValueError("manifest actor differs from the native trial's expected body")
                 document = _member(archive, f"vehicles/{body}/{body}.jbeam")
         except BadZipFile as exc:
             raise ValueError("invalid native package ZIP") from exc

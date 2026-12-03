@@ -203,6 +203,61 @@ class TissueActions(unittest.TestCase):
         self.assertFalse(old["named_tissue_breaks_available"])
         self.assertEqual(old["first_observed_break"], dict(first, new_tissue_beams=None))
 
+    def test_legacy_readiness_uses_native_attempts_without_inventing_markers(self):
+        raw, _ = self.capture_grasp()
+        (self.root / "plan.json").unlink()
+        material = {"shape_xyz":[1,1,1]}
+        material_file = self.root / "material-map.json"
+        material_file.write_text(json.dumps(material))
+        receipt = {"schema":"openbeam.tissue-readiness/1", "action":"supported_squeeze_release", "require_lift":False,
+                   "authored_damping_ratio":0., "map_sha256":suite.digest(material_file), "grip_target_rad":.32,
+                   "tail_samples":10, "maximum_tail_beam_strain_span":.02, "failure_strain":None,
+                   "attempts":[], "passed":False}
+        with ZipFile(self.root / "assets/layered/asset.zip") as z:
+            source = {n:z.read(n) for n in z.namelist()}
+        for i, damping in enumerate([0.,.25],1):
+            folder = self.root / f"attempt-{i:02}"
+            native = folder / "native"
+            native.mkdir(parents=True)
+            archive = folder / "trial.zip"
+            parameters = {"failure_strain":None, "damping_ratio":damping,
+                          "material_map_sha256":suite.hashlib.sha256(suite.canonical(material)).hexdigest()}
+            with ZipFile(archive,"w") as z:
+                for name, data in source.items():
+                    if name.endswith("/tissue_parameters.json"):
+                        data = json.dumps(parameters)
+                    elif name.endswith("/so101_foam.jbeam"):
+                        part = json.loads(data)
+                        part["so101_foam"]["beams"].insert(1, {"beamDamp":damping})
+                        data = json.dumps(part)
+                    z.writestr(name,data)
+            trial = dict(copy.deepcopy(raw), tissue=parameters, grip_target_rad=.32, package_sha256=suite.digest(archive))
+            if i == 1:
+                trial["samples"][-4]["body"]["nodes"]["f100"][0] *= .92
+            report = native / "grasp-report.json"
+            report.write_text(json.dumps(trial))
+            receipt["attempts"].append({"package":archive.relative_to(self.root).as_posix(),
+                "report":report.relative_to(self.root).as_posix(), "damping_ratio":damping,
+                "package_sha256":suite.digest(archive), "passed": i == 1})
+        path = self.root / "readiness.json"
+        path.write_text(json.dumps(receipt))
+        result = suite.score_tissue_actions(self.root)
+        self.assertEqual(result["schema"], "v2e.tissue-readiness-score/1")
+        self.assertEqual([r["status"] for r in result["attempts"]], ["failed","passed"])
+        self.assertTrue(result["repair"]["verified"])
+        self.assertEqual(result["marker_response"], "unmeasured")
+        self.assertNotIn("squeeze", result["attempts"][1])
+        self.assertGreater(result["attempts"][1]["native"]["metrics"]["squeeze_incremental_strain"],.1)
+        trial["terrain_sha256"] = "c"*64
+        report.write_text(json.dumps(trial))
+        different_scene = suite.score_tissue_actions(self.root)
+        self.assertFalse(different_scene["repair"]["verified"])
+        receipt["attempts"][1]["report"] = receipt["attempts"][0]["report"]
+        path.write_text(json.dumps(receipt))
+        corrupted = suite.score_tissue_actions(self.root)
+        self.assertEqual(corrupted["attempts"][1]["status"], "unmeasured")
+        self.assertIsNone(corrupted["repair"]["verified"])
+
     def test_rejects_changed_indices_missing_flags_and_invalid_break_increments(self):
         asset = {"beams": [["a","b"],["b","c"]], "counts": {"authored_nodes":3,"beams":2}}
         settled = {"broken_beams":0, "arm_broken_beams":0, "tissue_beam_state": [[0,"a","b",False],[1,"b","c",False]]}

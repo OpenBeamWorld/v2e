@@ -191,10 +191,11 @@ def fracture_history(raw, asset):
             "first_observed_break": events[0] if events else None}
 
 
-def grasp_result(raw, case, asset, archive):
+def grasp_result(raw, case, asset, archive, *, readiness_grip=None):
     pickup = case["action"] == "pickup"
     wanted = {"schema": "openbeam.so101-native-grasp/1", "physics_step_s": .0005, "control_hz": 20,
-              "grip_target_rad": TISSUE_GRIP_TARGET, "close_seconds": 3., "grip_lead_rad": .02,
+              "grip_target_rad": TISSUE_GRIP_TARGET if readiness_grip is None else readiness_grip,
+              "close_seconds": 3., "grip_lead_rad": .02,
               "tip_height_m": .009, "probe_clearance_m": None, "prompt_switches": False,
               "object": asset["body"] + ".jbeam",
               "tissue_action": "squeeze_lift_release" if pickup else "supported_squeeze_release"}
@@ -266,15 +267,18 @@ def grasp_result(raw, case, asset, archive):
         stability.append("broken_beams")
     if peak_strain > .6:
         stability.append("large_strain")
-    if not all(r["released"] for r in labels[-TAIL_SAMPLES:]):
+    released = all(r["released"] for r in labels[-TAIL_SAMPLES:])
+    if not released:
         reasons.append("release_failed")
     elif span > .02:
         stability.append("post_release_motion")
-    if not loaded or max(r["strain"] for r in loaded) - labels[0]["strain"] < .02:
+    deformation = max((r["strain"] - labels[0]["strain"] for r in loaded), default=None)
+    intact = not any(previous) and peak_strain <= .6
+    if deformation is None or deformation < .02 or (readiness_grip is not None and not intact):
         reasons.append("squeeze_failed")
     volumes = {k: volume_integrity(shape, asset["nodes"], r["nodes"]) for k,r in
                (("settled", initial), ("end", samples[-1]["body"]))}
-    if any(abs(v["volume_change_fraction"]) > MAX_VOLUME_CHANGE or v["inverted_fraction"] > MAX_INVERTED
+    if readiness_grip is None and any(abs(v["volume_change_fraction"]) > MAX_VOLUME_CHANGE or v["inverted_fraction"] > MAX_INVERTED
            or v["collapsed_tetrahedra"] for v in volumes.values()):
         stability.append("volume_integrity")
     report = {"samples": trace, "initial_object": initial}
@@ -287,13 +291,14 @@ def grasp_result(raw, case, asset, archive):
             row["object_rise_m"] = float(row["centre"][2] - ref["centre"][2])
         motion = pickup_response(report)
         item["pickup"] = motion
-        if motion["min_travel_fraction"] < MIN_PICKUP_FRACTION or not all(
+        if ((readiness_grip is None and motion["min_travel_fraction"] < MIN_PICKUP_FRACTION)
+            or (readiness_grip is not None and not intact)) or not all(
                 r["solver_two_pad"] and r["bottom"] >= .015 and r["object_rise_m"] >= .018
                 and r["tcp"][2] - ref["tcp"][2] >= .018 and
                 np.linalg.norm((r["centre"] - r["tcp"]) - (ref["centre"] - ref["tcp"])) <= .02
                 for r in hold[-11:]):
             reasons.append("lift_failed")
-    else:
+    elif readiness_grip is None:
         response = item["squeeze"] = marker_response(report, case["markers"])
         if (response["compression_fraction"] is None or response["compression_fraction"] < MIN_COMPRESSION
                 or response["recovery_fraction"] is None or response["recovery_fraction"] < MIN_RECOVERY):
@@ -301,6 +306,7 @@ def grasp_result(raw, case, asset, archive):
     stable = "failed" if stability else "passed"
     metrics = {"sample_count": len(trace), "peak_abs_strain": peak_strain, "peak_abs_beam_stress_n": peak_stress,
                "peak_pad_contact_force_n": peak_force, "tail_max_beam_strain_span": span,
+               "squeeze_incremental_strain": deformation, "released": released,
                "object_broken_beams": previous[0], "arm_broken_beams": previous[1], "two_pad_squeeze_samples": len(loaded)}
     metrics.update(fracture_history(raw, asset))
     return {**item, "stable": stable, "status": "failed" if reasons or stability else "passed",
@@ -474,10 +480,112 @@ def summarize(plan, rows):
             "passed": totals["passed"] == sum(totals.values()) and not controls["unconfirmed"]}
 
 
+def canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def repair_inputs(archive, raw, source_map, damping, failure):
+    """Fingerprint the scene, including every effective beam property except the proposed damping coefficient."""
+    prefix = "vehicles/so101_foam/"
+    actor_file = prefix + "so101_foam.jbeam"
+    params_file = prefix + "tissue_parameters.json"
+    with ZipFile(archive) as z:
+        names = z.namelist()
+        check(len(names) == len(set(names)), "duplicate package members")
+        check(sum(f.file_size for f in z.infolist()) < 128 * 1024 ** 2, "oversize tissue package")
+        params = member(z, params_file)
+        effective_map = member(z, prefix + "tissue_material.json")
+        wanted = {"damping_ratio": damping, "failure_strain": failure,
+                  "material_map_sha256": hashlib.sha256(canonical(source_map)).hexdigest()}
+        check(canonical(effective_map) == canonical(source_map) and params == wanted and raw["tissue"] == wanted,
+              "raw/packaged material map or damping/strength parameters differ from receipt")
+        actor = member(z, actor_file)
+        frozen = {name: hashlib.sha256(z.read(name)).hexdigest() for name in names if name not in (params_file, actor_file)}
+    props, effective, dampers = {}, [], []
+    rows = actor["so101_foam"]["beams"]
+    check(rows[0] == ["id1:", "id2:"], "unexpected tissue beam header")
+    for row in rows[1:]:
+        if isinstance(row, dict):
+            props.update(row)
+        else:
+            effective.append([row, {k: v for k, v in props.items() if k != "beamDamp"}])
+            dampers.append(props.get("beamDamp"))
+    actor["so101_foam"]["beams"] = effective
+    frozen[actor_file] = hashlib.sha256(canonical(actor)).hexdigest()
+    return hashlib.sha256(canonical(frozen)).hexdigest(), hashlib.sha256(canonical(dampers)).hexdigest()
+
+
+def score_readiness(run):
+    receipt = read_json(bounded(run, "readiness.json"))
+    check(receipt["schema"] == "openbeam.tissue-readiness/1", "unknown native readiness receipt")
+    lift = receipt["require_lift"]
+    action = "squeeze_lift_release" if lift else "supported_squeeze_release"
+    check(type(lift) is bool and receipt["action"] == action, "readiness action mismatch")
+    grip, failure = number(receipt["grip_target_rad"]), receipt["failure_strain"]
+    authored = number(receipt["authored_damping_ratio"])
+    check(-.1745 <= grip <= 1 and 0 <= authored <= 1 and (failure is None or number(failure) > 0),
+          "invalid readiness authoring parameters")
+    check(receipt["tail_samples"] == TAIL_SAMPLES and receipt["maximum_tail_beam_strain_span"] == .02,
+          "unsupported readiness protocol")
+    attempts = receipt["attempts"]
+    check(isinstance(attempts, list) and 1 <= len(attempts) <= 2, "invalid readiness attempt count")
+    scored = []
+    for i, attempt in enumerate(attempts, 1):
+        folder = f"attempt-{i:02}"
+        result = {"attempt": i}
+        try:
+            material = bounded(run, "material-map.json")
+            check(digest(material) == receipt["map_sha256"], "material-map.json digest mismatch")
+            source_map = read_json(material)
+            damping = number(attempt["damping_ratio"])
+            check(0 <= damping <= 1, "invalid attempt damping ratio")
+            archive = bounded(run, attempt["package"])
+            path = bounded(run, attempt["report"])
+            check(archive.parent == bounded(run, folder) and path == bounded(run, folder, "native", "grasp-report.json"),
+                  "attempt evidence belongs to another attempt")
+            asset = read_material(archive, expected_body="so101_foam")
+            raw = read_json(path)
+            check(raw["package_sha256"] == asset["package_sha256"] == attempt["package_sha256"],
+                  "native and submitted attempt package digests differ")
+            hosts = {k: raw[k] for k in ("executable_sha256", "terrain_sha256")}
+            check(all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in hosts.values()),
+                  "missing native host or terrain identity")
+            frozen, dampers = repair_inputs(archive, raw, source_map, damping, failure)
+            measured = grasp_result(raw, {"action": "pickup" if lift else "squeeze"}, asset, archive,
+                                    readiness_grip=grip)
+            result.update(measured, hosts=hosts, fixed_inputs_sha256=frozen, beam_damping_sha256=dampers,
+                          package_sha256=asset["package_sha256"], raw=path.relative_to(run).as_posix(),
+                          raw_sha256=digest(path), damping_ratio=damping)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, BadZipFile) as error:
+            result.update(status="unmeasured", stable="unmeasured", reason=str(error))
+        scored.append(result)
+    repair = {"status": "not_attempted", "verified": None}
+    if len(scored) == 2:
+        before, after = scored
+        if "unmeasured" in (before["status"], after["status"]):
+            repair = {"status": "unmeasured", "verified": None}
+        else:
+            matched = before["hosts"] == after["hosts"] and before["fixed_inputs_sha256"] == after["fixed_inputs_sha256"]
+            verified = (matched and before["native"]["reasons"] == ["post_release_motion"] and after["status"] == "passed"
+                        and before["damping_ratio"] == authored < after["damping_ratio"] == .25
+                        and before["beam_damping_sha256"] != after["beam_damping_sha256"])
+            repair = {"status": "verified" if verified else "not_verified", "verified": verified,
+                      "matched_host_scene_and_material": matched}
+    final = scored[-1]["status"]
+    return {"schema": "v2e.tissue-readiness-score/1", "scope": "readiness_trial", "status": final,
+            "passed": final == "passed", "action": action, "grip_target_rad": grip, "failure_strain": failure,
+            "map_sha256": receipt["map_sha256"], "marker_response": "unmeasured", "attempts": scored, "repair": repair}
+
+
 def score_tissue_actions(run: Path) -> dict:
     """Score the selected cases in a native action capture using raw immutable asset and observation data."""
     run = Path(run).resolve()
-    plan = read_json(bounded(run, "plan.json"))
+    plan_path = bounded(run, "plan.json")
+    readiness = bounded(run, "readiness.json")
+    if readiness.is_file():
+        check(not plan_path.exists(), "ambiguous bundle has both a suite plan and a readiness receipt")
+        return score_readiness(run)
+    plan = read_json(plan_path)
     check(plan["schema"] == "openbeam.tissue-action-run/1", "expected native tissue action run plan")
     validate(plan["suite"])
     selected = plan["selected"]

@@ -522,7 +522,7 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         path = Path(run)
         if profile == "tissue-actions":
             if not path.is_dir():
-                raise ValueError("tissue-actions needs an action run directory containing plan.json")
+                raise ValueError("tissue-actions needs a native run directory containing plan.json or readiness.json")
             from openbeam_v2e.score.tissue_actions import score_tissue_actions
 
             report = score_tissue_actions(path)
