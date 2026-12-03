@@ -188,13 +188,17 @@ def public_objects(release, monkeypatch, tmp_path):
     manifest["checksums"]["sha256"] = digest
     write(base / "MANIFEST.json", manifest)
     monkeypatch.setattr(robosimready_suite, "PUBLIC_OBJECT_CHECKSUMS", digest)
+    evaluator = {"common/report.py": hashlib.sha256(b"fixture source").hexdigest()}
+    monkeypatch.setattr(robosimready_suite, "PUBLIC_OBJECT_EVALUATOR_SHA256", jsonio.canonical_sha256(evaluator))
     rigid = dict(header(release, "objects", "objects-1"), material="rigid", loadable=True,
+                 evaluator_code_sha256=evaluator, submission_files={"scene.xml": hashlib.sha256(b"fixture MJCF").hexdigest()},
                  static={"sim_ready": False, "geometry": {"shape": {"status": "computed", "f_score": .8,
                                                                     "f_score_threshold_m": .005}}},
                  dynamic={"physics": {"valid": True}, "tasks": {"results": [
                      {"task_id": "object_3d_free_grasp_lift_release", "profile": "panda",
                       "kind": "grasp_lift_release", "status": "pass"}]}})
-    soft = dict(header(release, "objects", "objects-2"), material="deformable", loadable=False, static={}, dynamic={})
+    soft = dict(header(release, "objects", "objects-2"), material="deformable", loadable=False, static={}, dynamic={},
+                evaluator_code_sha256=evaluator, submission_files={}, admission_issues=["missing scene.xml"])
     return tmp_path / "reports", checkout, data, rigid, soft
 
 
@@ -213,11 +217,16 @@ def test_public_object_track_weights_and_cli_opt_in(public_objects, tmp_path):
     assert score["object_track_score_0_100"] == pytest.approx(50 + (40 + 25) / 6)
     assert score["references"]["objects-1"]["grasp_eligible"]
     assert not score["references"]["objects-2"]["grasp_eligible"]
+    evidence = group["reports"]["objects-2"]["public_object_evidence"]
+    assert evidence["submission_status"] == "explicit_empty_rejection"
+    assert evidence["reported_submission_map_sha256"] == jsonio.canonical_sha256({})
+    assert evidence["submission_bytes_verified"] is False
     regular = score_robosimready_suite(run, benchmark_checkout=checkout, track="objects", engine="mujoco")
     assert "public_object_track" not in regular["cohorts"][0]
 
 
-@pytest.mark.parametrize("failure", ("missing_report", "missing_shape", "skipped_grasp", "evaluator_error", "missing_probe"))
+@pytest.mark.parametrize("failure", ("missing_report", "missing_shape", "skipped_grasp", "evaluator_error", "missing_probe",
+                                     "wrong_source", "missing_source", "unreported_files", "missing_entrypoint"))
 def test_incomplete_object_evidence_never_yields_a_track_score(public_objects, failure):
     run, checkout, data, rigid, soft = public_objects
     if failure == "missing_shape":
@@ -227,8 +236,16 @@ def test_incomplete_object_evidence_never_yields_a_track_score(public_objects, f
     elif failure == "evaluator_error":
         soft.update(loadable=None, evaluation_error="simulator unavailable")
     elif failure == "missing_probe":
-        soft.update(loadable=True, static={"sim_ready": True, "geometry": rigid["static"]["geometry"]},
+        soft.update(loadable=True, submission_files=rigid["submission_files"], static={"sim_ready": True, "geometry": rigid["static"]["geometry"]},
                     dynamic={"physics": {"valid": True, "status": "run"}})
+    elif failure == "wrong_source":
+        rigid["evaluator_code_sha256"] = {"common/report.py": "0" * 64}
+    elif failure == "missing_source":
+        del rigid["evaluator_code_sha256"]
+    elif failure == "unreported_files":
+        del soft["submission_files"]
+    elif failure == "missing_entrypoint":
+        rigid["submission_files"] = {"README.md": "0" * 64}
     write(run / "objects-1/report.json", rigid)
     if failure != "missing_report":
         write(run / "objects-2/report.json", soft)
@@ -238,6 +255,12 @@ def test_incomplete_object_evidence_never_yields_a_track_score(public_objects, f
     assert track["object_track_score_0_100"] is None and not track["complete"]
     assert any(v["unverified_ids"] for v in track["categories"].values())
     assert group["items_with_evaluator_error"] == int(failure == "evaluator_error")
+    if failure == "wrong_source":
+        evidence = group["reports"]["objects-1"]["public_object_evidence"]
+        assert not evidence["evaluator_matches_release"] and evidence["submission_status"] == "reported"
+        assert evidence["reported_submission_map_sha256"] == jsonio.canonical_sha256(rigid["submission_files"])
+    if failure == "unreported_files":
+        assert group["reports"]["objects-2"]["public_object_evidence"]["reported_submission_map_sha256"] is None
 
 
 @pytest.mark.parametrize(("change", "error"), [("reference", "checksum mismatch"), ("material", "material disagrees"),
@@ -272,7 +295,7 @@ def test_object_track_rejects_unbound_measurements(public_objects, change, error
 ])
 def test_material_fixed_population_distinguishes_probe_status(public_objects, physics, credit):
     run, checkout, data, rigid, soft = public_objects
-    soft.update(loadable=True, static={"sim_ready": physics["valid"], "geometry": rigid["static"]["geometry"]},
+    soft.update(loadable=True, submission_files=rigid["submission_files"], static={"sim_ready": physics["valid"], "geometry": rigid["static"]["geometry"]},
                 dynamic={"physics": physics})
     if physics["status"] == "not_run":
         soft["dynamic"]["tasks"] = {"results": [{"task_id": "object_3d_free_grasp_lift_release", "profile": "panda",

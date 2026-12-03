@@ -156,6 +156,8 @@ openbeam-v2e score reports/one-agent-45min --profile robosimready-suite \
 
 The opt-in `public_object_track` uses the pinned public release's checksum catalog. Each object's verified `groundtruth/reference.json` must also match the digest in that engine's frozen item protocol. It identifies the shape reference and whether the benchmark gripper can grasp the object. Both engines score independently.
 
+The evaluator's shared object report header lists a SHA-256 for every Python file under its evaluation package. V2E checks the canonical digest of that complete map against the 85 Git source files at commit `7f2aa14` for both engines. Missing or changed code identities leave the affected object's categories unverified. Each report's `public_object_evidence` also records the canonical digest and file count of the submitted-file map reported by the evaluator. A recorded empty map with an explicit admission rejection identifies a zero-credit submission. An absent map leaves the submission identity unknown. This importer reads reports and reference data. To verify submitted bytes independently, hash the archived files themselves and compare that map to `reported_submission_map_sha256`. [Official report header and submitted-file inventory](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/common/report.py)
+
 | Category | Eligible public items | Measurement |
 | --- | ---: | --- |
 | Geometry | 50 | Mean reported surface F-score at 5 mm, against 30 rigid scans and 20 deformable references |

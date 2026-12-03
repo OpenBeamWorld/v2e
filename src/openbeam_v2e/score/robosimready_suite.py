@@ -18,6 +18,9 @@ TASK_STATUSES = ("pass", "reconstruction_failure", "task_failure", "executor_inc
 REPLAY = ("contact_points", "free_space", "replay_outcome")
 # Table S5 describes this release. Its checksum catalog pins the item references and both engines' protocols.
 PUBLIC_OBJECT_CHECKSUMS = "675be8c91c852e26570f5cb7b4ae09dcb91d6bf7342f4d0cf56076a09d3353a7"
+# Canonical JSON of {relative .py path: SHA-256 of Git blob bytes} for all 85 files
+# in src/robosimready/evaluation at 7f2aa14, the shared object report_header on both engines.
+PUBLIC_OBJECT_EVALUATOR_SHA256 = "211b675ddf281a29e0c820b5069104b5f2a79bc89d6df820335c65ba938f5a3e"
 
 
 def require(condition, text):
@@ -293,6 +296,41 @@ def aggregate(rows, expected, track):
     return result
 
 
+def reported_file_hashes(report, key):
+    files = report.get(key)
+    if files is None:
+        return None
+    require(isinstance(files, dict) and all(isinstance(name, str) and name and not name.startswith("/")
+            and "\\" not in name and not any(part in ("", ".", "..") for part in name.split("/"))
+            and isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) for name, value in files.items()),
+            f"invalid {key} file hash manifest")
+    return jsonio.canonical_sha256(files)
+
+
+def object_report_identity(report):
+    code = reported_file_hashes(report, "evaluator_code_sha256")
+    submission = reported_file_hashes(report, "submission_files")
+    files = report.get("submission_files") or {}
+    entrypoint = "scene.xml" if report["engine"] == "mujoco" else "scene.usda"
+    error = report.get("error")
+    issues = report.get("admission_issues")
+    rejected = (report.get("loadable") is False and not report.get("evaluation_error") and
+                ((isinstance(error, str) and bool(error.strip())) or
+                 (isinstance(issues, list) and any(isinstance(v, str) and v.strip() for v in issues))))
+    if submission is None:
+        status = "unreported"
+    elif not files:
+        status = "explicit_empty_rejection" if rejected else "unconfirmed_empty"
+    elif entrypoint in files or rejected:
+        status = "reported"
+    else:
+        status = "missing_entrypoint"
+    return {"evaluator_file_map_sha256": code, "evaluator_files": len(report.get("evaluator_code_sha256") or {}),
+            "evaluator_matches_release": code == PUBLIC_OBJECT_EVALUATOR_SHA256,
+            "reported_submission_map_sha256": submission, "reported_submission_files": len(files) if submission else None,
+            "reported_entrypoint_sha256": files.get(entrypoint), "submission_status": status, "submission_bytes_verified": False}
+
+
 def public_object_measures(report, row, reference):
     """Measure only eligible categories. A completed rejection earns zero; an unmeasured category stays unknown."""
     loaded = row["measurements"]["loadable"]
@@ -305,7 +343,9 @@ def public_object_measures(report, row, reference):
         values["interaction"] = None
     if "material" in report or not row["evaluator_error"]:
         require(report.get("material") == reference["material"], "report material disagrees with the object reference")
-    if row["evaluator_error"]:
+    identity = row["public_object_evidence"]
+    if (row["evaluator_error"] or not identity["evaluator_matches_release"] or
+            identity["submission_status"] not in ("reported", "explicit_empty_rejection")):
         return values
     if loaded is False:
         require(row["measurements"]["physics_valid"] is not True and not (row.get("tasks") or {}).get("counts", {}).get("pass"),
@@ -376,7 +416,8 @@ def public_object_score(rows, references):
         other = math.fsum(categories[k]["score_0_100"] for k in ("geometry", "dynamic", "material")) / 3
         subscore = (categories["interaction"]["score_0_100"] + other) / 2
     return {"complete": complete, "categories": categories, "object_track_score_0_100": subscore,
-            "reference_checksum_catalog_sha256": PUBLIC_OBJECT_CHECKSUMS, "references": references}
+            "reference_checksum_catalog_sha256": PUBLIC_OBJECT_CHECKSUMS,
+            "required_evaluator_file_map_sha256": PUBLIC_OBJECT_EVALUATOR_SHA256, "references": references}
 
 
 def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None, benchmark_data=None):
@@ -409,6 +450,7 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
             if t == "objects" and report.get("material") == "deformable":
                 result["deformation_probe"] = deformable_probe(report)
             if "references" in group:
+                result["public_object_evidence"] = object_report_identity(report)
                 result["public_object_measures"] = public_object_measures(report, result, group["references"][item])
             rows[t, e][item] = dict(result, report=relative.as_posix(), protocol_sha256=report["protocol_sha256"],
                                      report_sha256=hashlib.sha256(raw).hexdigest())
