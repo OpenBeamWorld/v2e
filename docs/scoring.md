@@ -70,6 +70,14 @@ The tissue profile produces `v2e.tissue-action-score/1` and keeps a missing nati
 visible as `unmeasured`. The physical actions are an OpenBeam adaptation of everyday-object
 tests. They use the suite and denominator recorded in the bundle.
 
+For a native grasp, `trajectory_orientation` examines the settled state and every
+recorded observation. A nonpositive signed-volume ratio means a diagnostic
+tetrahedron collapsed or inverted relative to its authored orientation. The
+report names its four nodes, the phase and the zero-based sample index at the
+first such observation and at the minimum ratio. A null index identifies the
+settled state. This diagnostic can detect a fold that recovered before release.
+The suite’s original volume gates evaluate the settled and final states.
+
 Point the same command at a directory created by OpenBeam's `run_tissue_readiness.py`
 to score a single phantom's original and repaired attempts. That report uses
 `v2e.tissue-readiness-score/1`. Fracture observations include the physics step

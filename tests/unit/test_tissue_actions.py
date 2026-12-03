@@ -156,6 +156,8 @@ class TissueActions(unittest.TestCase):
         item = r["cases"]["layered-squeeze"]
         self.assertAlmostEqual(item["squeeze"]["compression_fraction"], .2)
         self.assertAlmostEqual(item["squeeze"]["recovery_fraction"], 1.)
+        self.assertEqual(item["trajectory_orientation"]["nonpositive_observations"], 0)
+        self.assertIsNone(item["trajectory_orientation"]["first_nonpositive"])
         for row in raw["samples"]:
             row["label"]["solver_two_pad"] = True
             for k in row["body"]["contact"]["pads"]:
@@ -168,6 +170,25 @@ class TissueActions(unittest.TestCase):
         raw["samples"][1]["state"]["physics_steps"] += 1
         path.write_text(json.dumps(raw))
         self.assertEqual(suite.score_tissue_actions(self.root)["action_runs"]["unmeasured"], 1)
+
+    def test_transient_fold_records_its_phase_even_when_the_endpoints_recover(self):
+        raw, path = self.capture_grasp()
+        sample = next(s for s in raw["samples"] if s["phase"] == "hold")
+        index = raw["samples"].index(sample)
+        for node in sample["body"]["nodes"].values():
+            node[0] *= -1
+        path.write_text(json.dumps(raw))
+        item = suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]
+        trajectory = item["trajectory_orientation"]
+        self.assertEqual(trajectory["observations"], len(raw["samples"]) + 1)
+        self.assertEqual(trajectory["nonpositive_observations"], 1)
+        self.assertEqual(trajectory["minimum"], trajectory["first_nonpositive"])
+        self.assertEqual(trajectory["minimum"]["sample_index"], index)
+        self.assertEqual(trajectory["minimum"]["phase"], "hold")
+        self.assertEqual(len(trajectory["minimum"]["nodes"]), 4)
+        self.assertLess(trajectory["minimum"]["signed_volume_ratio"], 0.)
+        self.assertEqual(item["volumes"]["settled"]["inverted_fraction"], 0.)
+        self.assertEqual(item["volumes"]["end"]["inverted_fraction"], 0.)
 
     def test_missing_assets_or_escape_cannot_become_a_pass(self):
         self.capture_grasp()

@@ -276,13 +276,12 @@ def grasp_result(raw, case, asset, archive, *, readiness_grip=None):
     intact = not any(previous) and peak_strain <= .6
     if deformation is None or deformation < .02 or (readiness_grip is not None and not intact):
         reasons.append("squeeze_failed")
-    volumes = {k: volume_integrity(shape, asset["nodes"], r["nodes"]) for k,r in
-               (("settled", initial), ("end", samples[-1]["body"]))}
+    volumes, orientation = grasp_volumes(shape, asset["nodes"], initial, samples)
     if readiness_grip is None and any(abs(v["volume_change_fraction"]) > MAX_VOLUME_CHANGE or v["inverted_fraction"] > MAX_INVERTED
            or v["collapsed_tetrahedra"] for v in volumes.values()):
         stability.append("volume_integrity")
     report = {"samples": trace, "initial_object": initial}
-    item = {"volumes": volumes}
+    item = {"volumes": volumes, "trajectory_orientation": orientation}
     if pickup:
         ref = [r["label"] for r in trace if r["phase"] == "hold"][-1]
         hold = [r["label"] for r in trace if r["phase"] == "lift_hold"]
@@ -371,13 +370,12 @@ def validate(suite):
         names.add(name)
 
 
-def volume_integrity(shape, rest, observed):
-    """Measure absolute volume and orientation via the six Freudenthal tetrahedra of each cell."""
+def _volume_mesh(shape, rest):
     if not isinstance(shape, (list, tuple)) or len(shape) != 3 or any(type(v) is not int or not 1 <= v <= 9 for v in shape):
         raise ValueError("invalid voxel lattice shape")
     nx, ny, nz = shape
     keys = [f"f{x}{y}{z}" for x in range(nx + 1) for y in range(ny + 1) for z in range(nz + 1)]
-    if set(rest) != set(keys) or set(observed) != set(keys):
+    if set(rest) != set(keys):
         raise ValueError("measured lattice differs from the authored node grid")
     index = {k: i for i, k in enumerate(keys)}
     tetrahedra = []
@@ -390,23 +388,74 @@ def volume_integrity(shape, rest, observed):
                 tet.append(index["f%d%d%d" % tuple(v)])
             tetrahedra.append(tet)
 
-    def signed_volumes(points):
-        coordinates = np.asarray([points[n] for n in keys], dtype=float)
-        if coordinates.shape != (len(keys), 3) or not np.isfinite(coordinates).all():
-            raise ValueError("invalid material node position")
-        t = coordinates[tetrahedra]
-        return np.linalg.det(t[:, 1:] - t[:, :1]) / 6.
-
-    original, measured = signed_volumes(rest), signed_volumes(observed)
-    if (original == 0).any() or not np.isfinite(original).all() or not np.isfinite(measured).all():
+    tetrahedra = np.asarray(tetrahedra)
+    original = _signed_volumes(keys, tetrahedra, rest)
+    if (original == 0).any():
         raise ValueError("degenerate source tetrahedron or invalid volume")
+    return keys, tetrahedra, original
+
+
+def _signed_volumes(keys, tetrahedra, points):
+    if len(points) != len(keys) or not all(n in points for n in keys):
+        raise ValueError("measured lattice differs from the authored node grid")
+    coordinates = np.asarray([points[n] for n in keys], dtype=float)
+    if coordinates.shape != (len(keys), 3) or not np.isfinite(coordinates).all():
+        raise ValueError("invalid material node position")
+    t = coordinates[tetrahedra]
+    signed = np.linalg.det(t[:, 1:] - t[:, :1]) / 6.
+    if not np.isfinite(signed).all():
+        raise ValueError("invalid tetrahedral volume")
+    return signed
+
+
+def _ratios(measured, original):
     ratio = measured / original
     if not np.isfinite(ratio).all():
         raise ValueError("invalid relative volume")
-    return {"tetrahedra": len(tetrahedra), "rest_volume_m3": float(abs(original).sum()),
+    return ratio
+
+
+def _volume_summary(original, measured, ratio):
+    return {"tetrahedra": len(original), "rest_volume_m3": float(abs(original).sum()),
             "measured_volume_m3": float(abs(measured).sum()),
             "volume_change_fraction": float(abs(measured).sum() / abs(original).sum() - 1.),
             "inverted_fraction": float((ratio < 0).mean()), "collapsed_tetrahedra": int((ratio == 0).sum())}
+
+
+def volume_integrity(shape, rest, observed):
+    """Measure absolute volume and orientation via the six Freudenthal tetrahedra of each cell."""
+    keys, tetrahedra, original = _volume_mesh(shape, rest)
+    measured = _signed_volumes(keys, tetrahedra, observed)
+    return _volume_summary(original, measured, _ratios(measured, original))
+
+
+def grasp_volumes(shape, rest, initial, samples):
+    """Keep the endpoint scores and locate folds at each recorded native observation."""
+    keys, tetrahedra, original = _volume_mesh(shape, rest)
+    settled = _signed_volumes(keys, tetrahedra, initial["nodes"])
+    ratio = _ratios(settled, original)
+    endpoints = {"settled": _volume_summary(original, settled, ratio)}
+    first_fold = None
+    worst = None
+    folded = 0
+    for index, sample in enumerate(itertools.chain([None], samples), start=-1):
+        if sample is not None:
+            measured = _signed_volumes(keys, tetrahedra, sample["body"]["nodes"])
+            ratio = _ratios(measured, original)
+            if index == len(samples) - 1:
+                endpoints["end"] = _volume_summary(original, measured, ratio)
+        tet = int(ratio.argmin())
+        minimum = float(ratio[tet])
+        if worst is None or minimum < worst["signed_volume_ratio"]:
+            worst = {"sample_index": None if sample is None else index,
+                     "phase": "settled" if sample is None else sample["phase"],
+                     "nodes": [keys[k] for k in tetrahedra[tet]], "signed_volume_ratio": minimum}
+        if minimum <= 0:
+            folded += 1
+            if first_fold is None:
+                first_fold = worst.copy()
+    return endpoints, {"observations": len(samples) + 1, "nonpositive_observations": folded,
+                       "first_nonpositive": first_fold, "minimum": worst}
 
 
 def marker_response(report, markers):
