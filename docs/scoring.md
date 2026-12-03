@@ -180,3 +180,24 @@ Engines whose runs are not bit-identical are compared on N repeats.
 the median, the MAD scaled to a normal sigma, the robust interval `median +- 3 * 1.4826 * MAD`,
 IQR, min and max, plus the failure fraction, and a warning when runs mix claim classes or
 provenance signatures.
+
+## Public demonstration scores
+
+For the released 88 DROID episodes, `robosimready-suite` supplies `public_demo_track` for each engine. Appearance averages four equally weighted episode means: held-out wrist SSIM, exterior scene SSIM, moved-region SSIM and target-region SSIM. Exterior values are frame-weighted across the two cameras within an episode. An explicitly null SSIM in a completed native measurement earns zero for that applicable component. A verified failure to load, rejected scene or absent entrypoint earns zero for all five measures. Missing reports, incomplete measurements, evaluator errors and unverified inputs keep the affected components and track score unavailable. Signed SSIM values use the evaluator's native range of −1 to 1. Interaction is the fraction of complete replays that passed all three checks. The complete track score gives Appearance and Interaction half the weight each. [Paper, §5 and Appendix E](https://arxiv.org/html/2612.00957v1#A5)
+
+The native demonstration header includes its protocol and omits the submitted-file inventory and evaluator code hash. To bind an independently recorded execution, place `report.json`, the exact original `submission/` directory, and `demo-evidence.json` together within the cohort directory. Each candidate or published agent has a separate cohort identifier. Use its immutable execution and input records to create the receipt. An unbound native report still contributes its raw replay diagnostics. [Native demonstration report writer](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/demos/evaluate.py)
+
+```json
+{
+  "schema": "v2e.robosimready-demo-evidence/1",
+  "cohort": "one-frozen-method-and-budget",
+  "episode": "<official item ID>",
+  "engine": "mujoco",
+  "protocol_sha256": "<current frozen protocol digest>",
+  "report_sha256": "<SHA-256 of unmodified report.json bytes>",
+  "evaluator_source_sha256": "2b5cca58e0886122c925b869f413a74068f6e8429b6d969ed48dc89305e644d4",
+  "submission_map_sha256": "<canonical SHA-256 of every submitted file's relative POSIX path to byte SHA-256 map>"
+}
+```
+
+The evaluator fingerprint is the canonical JSON hash of the mapping from repository-relative paths to the byte hashes of all 103 Python files under `src/robosimready` at release `7f2aa14`. Record that value from the evaluator used for the run. The importer checks it against the release, checks the report and protocol, and rehashes the complete submission. Keep a physically present empty directory for a verified empty submission. An evidence receipt identifies the evaluator and asset. Independent execution records establish which inputs the run used. Old protocols remain separate even when their replay verdicts agree. [Official implementation](https://github.com/RoboSimReady/code/tree/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready)
