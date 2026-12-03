@@ -511,8 +511,9 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
                       "objects": objects, "grasp_report": grasp_report}
     if profile != "robosimready-suite" and (track is not None or engine is not None):
         raise ValueError("track and engine filters require the robosimready-suite profile")
-    if profile == "robosimready-suite" and any(v is not None for k, v in benchmark_args.items() if k != "benchmark_checkout"):
-        raise ValueError("robosimready-suite accepts benchmark_checkout, track and engine")
+    if profile == "robosimready-suite" and any(v is not None for k, v in benchmark_args.items()
+                                               if k not in ("benchmark_checkout", "benchmark_data")):
+        raise ValueError("robosimready-suite accepts benchmark_checkout, benchmark_data, track and engine")
     if profile not in ("robosimready", "robosimready-suite") and any(value is not None for value in benchmark_args.values()):
         supplied = ", ".join(key for key, value in benchmark_args.items() if value is not None)
         raise ValueError(f"{supplied} requires the robosimready profile")
@@ -529,7 +530,8 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
                 raise ValueError("robosimready-suite requires benchmark_checkout")
             from openbeam_v2e.score.robosimready_suite import score_robosimready_suite
 
-            report = score_robosimready_suite(path, benchmark_checkout=benchmark_checkout, track=track, engine=engine)
+            report = score_robosimready_suite(path, benchmark_checkout=benchmark_checkout, benchmark_data=benchmark_data,
+                                              track=track, engine=engine)
         elif profile == "tissue-actions":
             if not path.is_dir():
                 raise ValueError("tissue-actions needs a native run directory containing plan.json or readiness.json")

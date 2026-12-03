@@ -144,6 +144,27 @@ The `v2e.robosimready-suite/1` report lists every missing manifest ID. An observ
 
 For each object report tagged `deformable`, `deformation_probe` records the official softness verdict. When available, it includes indentation depth in metres, force in newtons, the fraction of the hold spent in contact, and effective contact stiffness in N/m. V2E checks contact-based verdicts against the paired no-contact control and preserves inconclusive results when the probe loses contact. The cohort's `soft_per_measured` divides soft verdicts by all measured softness verdicts. The separate reported-object and status counts show coverage. This test uses the upstream pilot indentation threshold. Effective contact stiffness describes this particular probe and geometry. [RoboSimReady deformable metrics](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/objects/deformable/metrics.py)
 
+### Public Object Real2Sim score
+
+Pass the extracted benchmark data directory to score the public Object Real2Sim track under the 45-minute Table S5 definition. Keep one generation system, budget and cohort in the input report directory. The importer verifies report and reference identities. Generation provenance and timing must be recorded separately.
+
+```bash
+openbeam-v2e score reports/one-agent-45min --profile robosimready-suite \
+  --benchmark-checkout /path/to/RoboSimReady-code --benchmark-data /path/to/extracted-data \
+  --track objects --engine mujoco --out scores/public-object-track.json
+```
+
+The opt-in `public_object_track` uses the pinned public release's checksum catalog. Each object's verified `groundtruth/reference.json` must also match the digest in that engine's frozen item protocol. It identifies the shape reference and whether the benchmark gripper can grasp the object. Both engines score independently.
+
+| Category | Eligible public items | Measurement |
+| --- | ---: | --- |
+| Geometry | 50 | Mean reported surface F-score at 5 mm, against 30 rigid scans and 20 deformable references |
+| Dynamic | 50 | Mean of the physical-validity and simulation-readiness indicators for each object |
+| Material | 20 | Fraction of deformables with a positive softness verdict |
+| Interaction | 21 | Fraction of gripper-sized rigid objects that pass the official Panda grasp, lift and release |
+
+An explicitly unloadable submission earns zero in each applicable category. An inconclusive softness probe earns zero positive softness credit and retains its original verdict. A recorded rejection of an object by the probe workcell likewise supplies no positive credit. Missing reports, evaluator faults and outstanding required measurements leave `object_track_score_0_100` null. Each category lists its eligible count, verified count, confirmed points and unverified IDs. When complete, the object subscore assigns half its weight to Interaction and one sixth each to Geometry, Dynamic and Material. The paper's overall ranking also requires the room and demonstration tracks. [Paper §§4–5 and Appendix E, Table S5](https://arxiv.org/html/2612.00957v1) · [Release object references](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/objects/cases.py)
+
 ## Honesty rules
 
 A reference that is itself an engine run, or engine-rendered synthetic truth, is labelled in

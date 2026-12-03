@@ -152,3 +152,135 @@ def test_deformation_uses_paired_probe_and_preserves_lost_contact(release, tmp_p
     write(run / "objects-1/report.json", report)
     with pytest.raises(ValueError, match="deformation summary disagrees"):
         score_robosimready_suite(run, benchmark_checkout=release[0], track="objects", engine="mujoco")
+
+
+@pytest.fixture
+def public_objects(release, monkeypatch, tmp_path):
+    """Use two small reference shapes under a test-only catalog trust root."""
+    from openbeam_v2e.score import robosimready_suite
+
+    checkout, manifest = release
+    base = checkout / "data/benchmark"
+    checks = jsonio.load(base / "CHECKSUMS.json")
+    data = tmp_path / "references"
+    references = {}
+    for item, rigid in (("objects-1", True), ("objects-2", False)):
+        key = f"objects/{item}/groundtruth"
+        mesh_hash = hashlib.sha256(item.encode()).hexdigest()
+        checks[f"{key}/surface.obj"] = mesh_hash
+        shape = {"mesh" if rigid else "file": "groundtruth/surface.obj", "sha256": mesh_hash}
+        ref = {"case_id": item, "size": {}}
+        if rigid:
+            ref["size"].update(material="rigid", shape=shape, grasp={"eligible": True})
+        else:
+            ref["shape"] = shape
+        checks[f"{key}/reference.json"] = write(data / "benchmark" / key / "reference.json", ref)
+        references[item] = jsonio.canonical_sha256(ref)
+    for engine in manifest["engines"]:
+        key = f"frozen/objects/{engine}.json"
+        frozen = jsonio.load(base / key)
+        for item, protocol in frozen["protocols"].items():
+            protocol["case_reference_sha256"] = references[item]
+            manifest["frozen"][key]["protocols"][item] = jsonio.canonical_sha256(protocol)
+        checks[key] = write(base / key, frozen)
+        manifest["frozen"][key]["sha256"] = checks[key]
+    digest = write(base / "CHECKSUMS.json", checks)
+    manifest["checksums"]["sha256"] = digest
+    write(base / "MANIFEST.json", manifest)
+    monkeypatch.setattr(robosimready_suite, "PUBLIC_OBJECT_CHECKSUMS", digest)
+    rigid = dict(header(release, "objects", "objects-1"), material="rigid", loadable=True,
+                 static={"sim_ready": False, "geometry": {"shape": {"status": "computed", "f_score": .8,
+                                                                    "f_score_threshold_m": .005}}},
+                 dynamic={"physics": {"valid": True}, "tasks": {"results": [
+                     {"task_id": "object_3d_free_grasp_lift_release", "profile": "panda",
+                      "kind": "grasp_lift_release", "status": "pass"}]}})
+    soft = dict(header(release, "objects", "objects-2"), material="deformable", loadable=False, static={}, dynamic={})
+    return tmp_path / "reports", checkout, data, rigid, soft
+
+
+def test_public_object_track_weights_and_cli_opt_in(public_objects, tmp_path):
+    run, checkout, data, rigid, soft = public_objects
+    write(run / "objects-1/report.json", rigid)
+    write(run / "objects-2/report.json", soft)
+    out = tmp_path / "score.json"
+    assert cli.main(["score", str(run), "--profile", "robosimready-suite", "--benchmark-checkout", str(checkout),
+                     "--benchmark-data", str(data), "--track", "objects", "--engine", "mujoco", "--out", str(out)]) == 0
+    group, = jsonio.load(out)["cohorts"]
+    score = group["public_object_track"]
+    assert score["complete"]
+    assert {k: v["score_0_100"] for k, v in score["categories"].items()} == {
+        "geometry": 40., "dynamic": 25., "material": 0., "interaction": 100.}
+    assert score["object_track_score_0_100"] == pytest.approx(50 + (40 + 25) / 6)
+    assert score["references"]["objects-1"]["grasp_eligible"]
+    assert not score["references"]["objects-2"]["grasp_eligible"]
+    regular = score_robosimready_suite(run, benchmark_checkout=checkout, track="objects", engine="mujoco")
+    assert "public_object_track" not in regular["cohorts"][0]
+
+
+@pytest.mark.parametrize("failure", ("missing_report", "missing_shape", "skipped_grasp", "evaluator_error", "missing_probe"))
+def test_incomplete_object_evidence_never_yields_a_track_score(public_objects, failure):
+    run, checkout, data, rigid, soft = public_objects
+    if failure == "missing_shape":
+        rigid["static"]["geometry"]["shape"] = {"status": "not_measured", "reason": "reference_mesh_not_installed"}
+    elif failure == "skipped_grasp":
+        rigid["dynamic"]["tasks"] = {"status": "not_run", "reason": "explicit --skip-robots"}
+    elif failure == "evaluator_error":
+        soft.update(loadable=None, evaluation_error="simulator unavailable")
+    elif failure == "missing_probe":
+        soft.update(loadable=True, static={"sim_ready": True, "geometry": rigid["static"]["geometry"]},
+                    dynamic={"physics": {"valid": True, "status": "run"}})
+    write(run / "objects-1/report.json", rigid)
+    if failure != "missing_report":
+        write(run / "objects-2/report.json", soft)
+    group, = score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data,
+                                      track="objects", engine="mujoco")["cohorts"]
+    track = group["public_object_track"]
+    assert track["object_track_score_0_100"] is None and not track["complete"]
+    assert any(v["unverified_ids"] for v in track["categories"].values())
+    assert group["items_with_evaluator_error"] == int(failure == "evaluator_error")
+
+
+@pytest.mark.parametrize(("change", "error"), [("reference", "checksum mismatch"), ("material", "material disagrees"),
+                                                ("threshold", "5 mm"), ("task", "grasp-lift-release")])
+def test_object_track_rejects_unbound_measurements(public_objects, change, error):
+    run, checkout, data, rigid, soft = public_objects
+    if change == "reference":
+        write(data / "benchmark/objects/objects-1/groundtruth/reference.json", {"case_id": "objects-1"})
+    elif change == "material":
+        rigid["material"] = "something else"
+    elif change == "threshold":
+        rigid["static"]["geometry"]["shape"]["f_score_threshold_m"] = .05
+    else:
+        rigid["dynamic"]["tasks"]["results"][0]["task_id"] = "unrelated"
+    write(run / "objects-1/report.json", rigid)
+    with pytest.raises(ValueError, match=error):
+        score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data, track="objects", engine="mujoco")
+
+
+@pytest.mark.parametrize(("physics", "credit"), [
+    ({"status": "run", "valid": True, "deformation": {"status": "computed", "basis": "structural",
+                                                       "deformable": False}}, 0.),
+    ({"status": "run", "valid": True, "deformation": {"status": "computed", "basis": "contact_dent",
+      "deformable": True, "peak_dent_m": .003, "contact_stiffness_N_per_m": None, "paired": {"reference": "no_contact", "contact_dent": {
+          "status": "computed", "deformed": True, "contact_held": True, "commanded_indentation_m": .005,
+          "threshold_m": .0025, "peak_dent_m": .003}}}}, 100.),
+    ({"status": "run", "valid": True, "deformation": {"status": "inconclusive", "basis": "contact_dent",
+      "deformable": None, "peak_dent_m": .003, "contact_stiffness_N_per_m": None, "paired": {"reference": "no_contact", "contact_dent": {
+          "status": "computed", "deformed": True, "contact_held": False, "commanded_indentation_m": .005,
+          "threshold_m": .0025, "peak_dent_m": .003}}}}, 0.),
+    ({"status": "not_run", "valid": False, "reason": "object_longer_than_the_panda_workspace"}, 0.),
+])
+def test_material_fixed_population_distinguishes_probe_status(public_objects, physics, credit):
+    run, checkout, data, rigid, soft = public_objects
+    soft.update(loadable=True, static={"sim_ready": physics["valid"], "geometry": rigid["static"]["geometry"]},
+                dynamic={"physics": physics})
+    if physics["status"] == "not_run":
+        soft["dynamic"]["tasks"] = {"results": [{"task_id": "object_3d_free_grasp_lift_release", "profile": "panda",
+                                    "status": "reconstruction_failure", "reason": physics["reason"]}]}
+    write(run / "objects-1/report.json", rigid)
+    write(run / "objects-2/report.json", soft)
+    group, = score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data,
+                                      track="objects", engine="mujoco")["cohorts"]
+    assert group["public_object_track"]["categories"]["material"]["score_0_100"] == credit
+    assert group["public_object_track"]["complete"]
+    assert group["reports"]["objects-2"]["deformation_probe"]["deformable"] is physics.get("deformation", {}).get("deformable")

@@ -16,6 +16,8 @@ ITEM = {"objects": "case_id", "scenes": "scene_id", "demos": "episode"}
 TASK_STATUSES = ("pass", "reconstruction_failure", "task_failure", "executor_inconclusive", "no_reachable_placement",
                  "no_collision_free_path", "evaluator_error", "evaluation_evidence_insufficient")
 REPLAY = ("contact_points", "free_space", "replay_outcome")
+# Table S5 describes this release. Its checksum catalog pins the item references and both engines' protocols.
+PUBLIC_OBJECT_CHECKSUMS = "675be8c91c852e26570f5cb7b4ae09dcb91d6bf7342f4d0cf56076a09d3353a7"
 
 
 def require(condition, text):
@@ -31,7 +33,31 @@ def pinned_json(path, expected):
     return jsonio.loads(raw.decode("utf-8"))
 
 
-def catalog(checkout, track_filter, engine_filter):
+def object_references(data, ids, checks):
+    root = (Path(data) / "benchmark").resolve()
+    references = {}
+    for item in ids:
+        key = f"objects/{item}/groundtruth/reference.json"
+        path = (root / key).resolve()
+        require(path.is_relative_to(root) and key in checks, f"unknown object reference {key}")
+        require(path.is_file(), f"missing benchmark reference {key}")
+        ref = pinned_json(path, checks[key])
+        require(ref["case_id"] == item, f"reference item mismatch for {item}")
+        size = ref["size"]
+        rigid = size.get("material") == "rigid"
+        grasp = size["grasp"]["eligible"] if rigid else False
+        require(type(grasp) is bool, f"invalid grasp eligibility for {item}")
+        shape = size.get("shape") if rigid else ref.get("shape")
+        if shape:
+            asset = shape["mesh" if rigid else "file"]
+            require(checks.get(f"objects/{item}/{asset}") == shape["sha256"], f"unbound shape reference for {item}")
+        references[item] = {"material": "rigid" if rigid else "deformable", "grasp_eligible": grasp,
+                            "shape_sha256": shape["sha256"] if shape else None, "reference_file_sha256": checks[key],
+                            "case_reference_sha256": jsonio.canonical_sha256(ref)}
+    return references
+
+
+def catalog(checkout, track_filter, engine_filter, object_data=None):
     folder = Path(checkout) / "data" / "benchmark"
     manifest = jsonio.load(folder / "MANIFEST.json")
     require(manifest.get("benchmark") == "robosimready", "expected RoboSimReady benchmark manifest")
@@ -41,6 +67,12 @@ def catalog(checkout, track_filter, engine_filter):
     require(track_filter is None or track_filter in tracks, f"unknown benchmark track {track_filter!r}")
     require(engine_filter is None or engine_filter in engines, f"unknown benchmark engine {engine_filter!r}")
     checks = pinned_json(folder / "CHECKSUMS.json", manifest["checksums"]["sha256"])
+    references = None
+    if object_data is not None:
+        require(track_filter in (None, "objects"), "public object scoring requires the objects track")
+        require(manifest["checksums"]["sha256"] == PUBLIC_OBJECT_CHECKSUMS,
+                "public object scoring requires the checksum catalog of the Table S5 release")
+        references = object_references(object_data, tracks["objects"], checks)
     groups = {}
     for track, ids in tracks.items():
         require(isinstance(ids, list) and ids and all(isinstance(x, str) and x for x in ids)
@@ -65,8 +97,13 @@ def catalog(checkout, track_filter, engine_filter):
                         f"mismatched frozen engine for {item}")
                 h = jsonio.canonical_sha256(protocol)
                 require(h == entry["protocols"][item], f"canonical protocol digest mismatch for {track}/{engine}/{item}")
+                if track == "objects" and references is not None:
+                    require(protocol.get("case_reference_sha256") == references[item]["case_reference_sha256"],
+                            f"frozen object reference mismatch for {item}")
                 hashes[item] = h
             groups[track, engine] = {"version": version, "protocols": hashes}
+            if track == "objects" and references is not None:
+                groups[track, engine]["references"] = references
     return groups, manifest
 
 
@@ -256,11 +293,97 @@ def aggregate(rows, expected, track):
     return result
 
 
-def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None):
+def public_object_measures(report, row, reference):
+    """Measure only eligible categories. A completed rejection earns zero; an unmeasured category stays unknown."""
+    loaded = row["measurements"]["loadable"]
+    values = {"dynamic": None}
+    if reference["shape_sha256"]:
+        values["geometry"] = None
+    if reference["material"] == "deformable":
+        values["material"] = None
+    if reference["grasp_eligible"]:
+        values["interaction"] = None
+    if "material" in report or not row["evaluator_error"]:
+        require(report.get("material") == reference["material"], "report material disagrees with the object reference")
+    if row["evaluator_error"]:
+        return values
+    if loaded is False:
+        require(row["measurements"]["physics_valid"] is not True and not (row.get("tasks") or {}).get("counts", {}).get("pass"),
+                "unloadable object has successful physics or interaction evidence")
+        return dict.fromkeys(values, 0.)
+
+    valid = row["measurements"]["physics_valid"]
+    if valid is not None:
+        values["dynamic"] = (int(valid) + int(row["measurements"]["sim_ready"])) / 2
+    if "geometry" in values:
+        shape = report["static"].get("geometry", {}).get("shape", {})
+        if shape.get("status") == "computed":
+            score = shape.get("f_score")
+            require(shape.get("f_score_threshold_m") == .005, "public object geometry requires F-score at 5 mm")
+            require(type(score) in (float, int) and math.isfinite(score) and 0 <= score <= 1,
+                    "invalid object surface F-score")
+            values["geometry"] = score
+            if "shape" in report.get("summary", {}):
+                check_summary(report["summary"]["shape"], {"f_score": score}, "object geometry")
+    if "interaction" in values:
+        tasks = report["dynamic"].get("tasks", {})
+        results = tasks.get("results", [])
+        if results:
+            require(len(results) == 1 and results[0].get("task_id") == "object_3d_free_grasp_lift_release"
+                    and results[0].get("profile") == "panda" and results[0].get("kind") == "grasp_lift_release",
+                    "expected the official Panda grasp-lift-release task for this object")
+            status = results[0]["status"]
+            if status not in ("evaluator_error", "evaluation_evidence_insufficient"):
+                values["interaction"] = float(status == "pass")
+    if "material" in values:
+        probe = row["deformation_probe"]
+        physics = report["dynamic"].get("physics", {})
+        if probe.get("basis") == "structural":
+            require(probe["deformable"] is False, "a structurally rigid object cannot pass the softness probe")
+            values["material"] = 0.
+        elif probe.get("basis") == "contact_dent":
+            dent = physics["deformation"]["paired"]["contact_dent"]
+            required = ("commanded_indentation_m", "threshold_m", "peak_dent_m", "contact_held")
+            if all(dent.get(k) is not None for k in required):
+                require(dent["commanded_indentation_m"] == .005 and dent["threshold_m"] == .0025,
+                        "public object softness requires the frozen 5 mm command and 2.5 mm threshold")
+                require(type(dent["contact_held"]) is bool and dent["deformed"] == (dent["peak_dent_m"] >= .0025),
+                        "softness verdict disagrees with the measured probe indentation")
+                values["material"] = float(probe["deformable"] is True)
+        elif valid is False and (physics.get("timed_out") is True or physics.get("arena_exhausted") is True):
+            values["material"] = 0.
+        elif physics.get("status") == "not_run" and valid is False and physics.get("reason"):
+            failures = report["dynamic"].get("tasks", {}).get("results", [])
+            if failures and all(r["status"] == "reconstruction_failure" and r.get("reason") == physics["reason"]
+                                for r in failures):
+                values["material"] = 0.
+    return values
+
+
+def public_object_score(rows, references):
+    populations = {"geometry": [i for i, r in references.items() if r["shape_sha256"]], "dynamic": list(references),
+                   "material": [i for i, r in references.items() if r["material"] == "deformable"],
+                   "interaction": [i for i, r in references.items() if r["grasp_eligible"]]}
+    categories = {}
+    for name, ids in populations.items():
+        missing = [i for i in ids if i not in rows or rows[i]["public_object_measures"][name] is None]
+        points = math.fsum(rows[i]["public_object_measures"][name] for i in ids if i not in missing)
+        categories[name] = {"eligible_items": len(ids), "verified_items": len(ids) - len(missing), "unverified_ids": missing,
+                            "confirmed_points": points, "score_0_100": 100 * points / len(ids) if ids and not missing else None}
+    complete = all(c["score_0_100"] is not None for c in categories.values())
+    subscore = None
+    if complete:
+        other = math.fsum(categories[k]["score_0_100"] for k in ("geometry", "dynamic", "material")) / 3
+        subscore = (categories["interaction"]["score_0_100"] + other) / 2
+    return {"complete": complete, "categories": categories, "object_track_score_0_100": subscore,
+            "reference_checksum_catalog_sha256": PUBLIC_OBJECT_CHECKSUMS, "references": references}
+
+
+def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None, benchmark_data=None):
     """Compare official, unmodified report cohorts without executing benchmark or submission code."""
     root = Path(run).resolve()
     require(root.is_dir(), "robosimready-suite requires a directory of official report.json files")
-    groups, manifest = catalog(benchmark_checkout, track, engine)
+    groups, manifest = catalog(benchmark_checkout, track, engine, benchmark_data)
     rows = {key: {} for key in groups}
     for path in sorted(root.rglob("report.json")):
         require(path.resolve().is_relative_to(root), "official report path escapes supplied directory")
@@ -285,6 +408,8 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
             result = demo_outcome(report) if t == "demos" else object_or_scene(report)
             if t == "objects" and report.get("material") == "deformable":
                 result["deformation_probe"] = deformable_probe(report)
+            if "references" in group:
+                result["public_object_measures"] = public_object_measures(report, result, group["references"][item])
             rows[t, e][item] = dict(result, report=relative.as_posix(), protocol_sha256=report["protocol_sha256"],
                                      report_sha256=hashlib.sha256(raw).hexdigest())
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -294,4 +419,6 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
         seen = rows[t, e]
         cohorts.append({"track": t, "engine": e, "engine_version": group["version"], **aggregate(seen, len(group["protocols"]), t),
                         "missing_ids": [i for i in group["protocols"] if i not in seen], "reports": seen})
+        if "references" in group:
+            cohorts[-1]["public_object_track"] = public_object_score(seen, group["references"])
     return {"schema": "v2e.robosimready-suite/1", "manifest_sha256": jsonio.canonical_sha256(manifest), "cohorts": cohorts}
