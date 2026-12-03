@@ -133,6 +133,46 @@ def demo_outcome(report):
     return result
 
 
+def deformable_probe(report):
+    """Read the paired poke and no-contact result from a deformable object report."""
+    physics = report["dynamic"].get("physics", {})
+    deformation = physics.get("deformation") or {}
+    if report.get("evaluation_error") or not deformation:
+        return {"status": "unavailable", "deformable": None,
+                "reason": report.get("evaluation_error") or physics.get("reason") or "no_probe_result"}
+    status, verdict = deformation["status"], deformation["deformable"]
+    require(status in ("computed", "inconclusive", "unavailable"), "invalid deformation status")
+    require(type(verdict) is bool if status == "computed" else verdict is None, "invalid deformation verdict")
+    paired = deformation.get("paired") or {}
+    dent = paired.get("contact_dent") or {}
+    numeric = {}
+    for key in ("peak_dent_m", "hold_dent_m", "hold_force_N", "hold_contact_fraction", "contact_stiffness_N_per_m"):
+        value = dent.get(key)
+        if value is not None:
+            require(type(value) in (int, float) and math.isfinite(value) and value >= 0, f"invalid probe {key}")
+            numeric[key] = value
+    if "hold_contact_fraction" in numeric:
+        require(numeric["hold_contact_fraction"] <= 1., "invalid probe hold_contact_fraction")
+    if deformation.get("basis") == "contact_dent":
+        require(paired.get("reference") == "no_contact" and dent.get("status") == "computed",
+                "deformation verdict lacks paired contact evidence")
+        require(type(dent.get("deformed")) is bool, "invalid paired dent verdict")
+        require("contact_held" not in dent or type(dent["contact_held"]) is bool, "invalid probe hold verdict")
+        require(status == ("inconclusive" if dent.get("contact_held") is False else "computed"),
+                "deformation status disagrees with paired contact evidence")
+        expected = None if dent.get("contact_held") is False else dent["deformed"]
+        require(verdict is expected, "deformation verdict disagrees with paired contact evidence")
+        for key in ("peak_dent_m", "contact_stiffness_N_per_m"):
+            check_summary(deformation, {key: dent.get(key)}, "deformation")
+    summary = report.get("summary", {})
+    for key, value in (("deformable", verdict), ("contact_dent_m", deformation.get("peak_dent_m")),
+                       ("contact_stiffness_N_per_m", deformation.get("contact_stiffness_N_per_m"))):
+        if key in summary:
+            check_summary(summary, {key: value}, "deformation")
+    return {"status": status, "deformable": verdict, "basis": deformation.get("basis"),
+            "reason": deformation.get("reason") or paired.get("reason"), **numeric}
+
+
 def object_or_scene(report):
     loaded = report.get("loadable")
     require(type(loaded) is bool or loaded is None, "invalid native loadable field")
@@ -199,12 +239,21 @@ def aggregate(rows, expected, track):
     for key in sorted({k for r in rows.values() for k in r.get("static_geometry", {})}):
         values = [r["static_geometry"][key] for r in rows.values() if key in r.get("static_geometry", {})]
         geometry[key] = {"mean": math.fsum(values) / len(values), "measured_items": len(values)}
-    return {"manifest_items": expected, "reported_items": reported, "missing_items": expected - reported,
+    result = {"manifest_items": expected, "reported_items": reported, "missing_items": expected - reported,
             "report_coverage": reported / expected, "outcomes": dict(statuses),
             "items_with_reconstruction_failure": sum(r["reconstruction_failure"] for r in rows.values()),
             "items_with_evaluator_error": sum(r["evaluator_error"] for r in rows.values()),
             "measurements": measurements, "static_geometry": geometry, "items_reporting_task_rows": task_items,
             "reported_task_rows": task_summary(counts) if task_items else None}
+    if track == "objects":
+        probes = [row["deformation_probe"] for row in rows.values() if "deformation_probe" in row]
+        verdicts = [probe["deformable"] for probe in probes if probe["deformable"] is not None]
+        result["deformation_probes"] = {
+            "reported_deformable_objects": len(probes),
+            "status_counts": dict(Counter(probe["status"] for probe in probes)),
+            "soft_objects": sum(verdicts), "measured_verdicts": len(verdicts),
+            "soft_per_measured": sum(verdicts) / len(verdicts) if verdicts else None}
+    return result
 
 
 def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None):
@@ -234,6 +283,8 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
             if "protocol" in report:
                 require(jsonio.canonical_sha256(report["protocol"]) == report["protocol_sha256"], "embedded protocol mismatch")
             result = demo_outcome(report) if t == "demos" else object_or_scene(report)
+            if t == "objects" and report.get("material") == "deformable":
+                result["deformation_probe"] = deformable_probe(report)
             rows[t, e][item] = dict(result, report=relative.as_posix(), protocol_sha256=report["protocol_sha256"],
                                      report_sha256=hashlib.sha256(raw).hexdigest())
         except (KeyError, TypeError, ValueError, AttributeError) as exc:

@@ -124,3 +124,31 @@ def test_cli_filter_and_non_scene_demo(release,tmp_path):
     assert (group["manifest_items"], group["reported_items"], group["missing_items"]) == (2,1,1)
     assert group["items_with_reconstruction_failure"] == 1
     assert group["measurements"]["replay_passed"]["positive_per_measured"] == 0.
+
+
+@pytest.mark.parametrize(("held", "deformed", "verdict"), [(True, True, True), (True, False, False), (False, True, None)])
+def test_deformation_uses_paired_probe_and_preserves_lost_contact(release, tmp_path, held, deformed, verdict):
+    run = tmp_path / "reports"
+    report = object_report(release)
+    status = "computed" if held else "inconclusive"
+    dent = {"status": "computed", "deformed": deformed, "contact_held": held, "peak_dent_m": .004,
+            "hold_contact_fraction": 1. if held else .1, "hold_force_N": .03, "contact_stiffness_N_per_m": None}
+    report["dynamic"]["physics"]["deformation"] = {
+        "status": status, "basis": "contact_dent", "deformable": verdict, "peak_dent_m": .004,
+        "contact_stiffness_N_per_m": None, "paired": {"reference": "no_contact", "contact_dent": dent}}
+    write(run / "objects-1/report.json", report)
+    unavailable = dict(header(release, "objects", "objects-2"), material="deformable", loadable=False,
+                       static={}, dynamic={})
+    write(run / "objects-2/report.json", unavailable)
+    cohort, = score_robosimready_suite(run, benchmark_checkout=release[0], track="objects", engine="mujoco")["cohorts"]
+    assert cohort["deformation_probes"] == {
+        "reported_deformable_objects": 2, "status_counts": {status: 1, "unavailable": 1},
+        "soft_objects": int(verdict is True), "measured_verdicts": int(held),
+        "soft_per_measured": float(deformed) if held else None}
+    probe = cohort["reports"]["objects-1"]["deformation_probe"]
+    assert probe["peak_dent_m"] == .004 and probe["hold_force_N"] == .03
+    assert "contact_stiffness_N_per_m" not in probe
+    report["summary"] = {"deformable": True if verdict is None else not verdict}
+    write(run / "objects-1/report.json", report)
+    with pytest.raises(ValueError, match="deformation summary disagrees"):
+        score_robosimready_suite(run, benchmark_checkout=release[0], track="objects", engine="mujoco")
