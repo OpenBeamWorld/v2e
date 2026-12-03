@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 OpenBeam, LLC
+# SPDX-License-Identifier: Apache-2.0
 import pytest
 
 from openbeam_v2e.score.robosimready_scenes import public_scene_measures, public_scene_score
