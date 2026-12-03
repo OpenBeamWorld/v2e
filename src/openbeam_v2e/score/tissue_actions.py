@@ -145,6 +145,52 @@ def points(positions, expected):
               "invalid measured node position")
 
 
+def fracture_history(raw, asset):
+    """Identify measured transitions using the native index map from the settled actor."""
+    initial = raw["initial_object"]
+    named = "tissue_beam_state" in initial
+    source = {tuple(sorted(edge)) for edge in asset["beams"]}
+    beam_count = expected_counts(asset)[1]
+    identities, broken, events = {}, set(), []
+    previous = (0, 0)
+    initial_step = count(raw["initial_clock"]["physics_steps"])
+    samples = (("settle", initial_step, initial),)
+    trace = ((r["phase"], r["state"]["physics_steps"], r["body"]) for r in raw["samples"])
+    for i, (phase, step, body) in enumerate(itertools.chain(samples, trace)):
+        check(count(step) == initial_step + i * 100, "discontinuous fracture observation clock")
+        counts = (count(body["broken_beams"]), count(body["arm_broken_beams"]))
+        check(counts[0] <= beam_count and all(now >= old for now, old in zip(counts, previous)),
+              "native break counters regressed or exceeded actor bounds")
+        check(("tissue_beam_state" in body) == named, "named fracture telemetry availability changed")
+        newly_broken = None
+        if named:
+            observed, current = {}, set()
+            for index, a, b, flag in body["tissue_beam_state"]:
+                check(count(index) < beam_count and index not in observed and isinstance(a, str)
+                      and isinstance(b, str) and type(flag) is bool, "invalid native beam state")
+                observed[index] = tuple(sorted((a, b)))
+                if flag:
+                    current.add(index)
+            if i == 0:
+                check(len(observed) == len(asset["beams"]) and set(observed.values()) == source,
+                      "settled beam identities differ from submitted topology")
+                identities = observed
+            else:
+                check(all(identities.get(index) == pair for index, pair in observed.items()),
+                      "native beam index changed endpoints")
+            new = current - broken
+            check(broken <= current and len(new) <= counts[0] - previous[0],
+                  "named fractures disagree with the actor break count")
+            newly_broken = [{"native_index": index, "nodes": list(identities[index])} for index in sorted(new)]
+            broken = current
+        if counts != previous:
+            events.append({"phase": phase, "physics_step": step, "object_total": counts[0], "arm_total": counts[1],
+                           "new_tissue_beams": newly_broken})
+        previous = counts
+    return {"named_tissue_breaks_available": named, "breakage_events": events,
+            "first_observed_break": events[0] if events else None}
+
+
 def grasp_result(raw, case, asset, archive):
     pickup = case["action"] == "pickup"
     wanted = {"schema": "openbeam.so101-native-grasp/1", "physics_step_s": .0005, "control_hz": 20,
@@ -256,6 +302,7 @@ def grasp_result(raw, case, asset, archive):
     metrics = {"sample_count": len(trace), "peak_abs_strain": peak_strain, "peak_abs_beam_stress_n": peak_stress,
                "peak_pad_contact_force_n": peak_force, "tail_max_beam_strain_span": span,
                "object_broken_beams": previous[0], "arm_broken_beams": previous[1], "two_pad_squeeze_samples": len(loaded)}
+    metrics.update(fracture_history(raw, asset))
     return {**item, "stable": stable, "status": "failed" if reasons or stability else "passed",
             "native": {"metrics": metrics, "reasons": stability + reasons,
                        "gates": {"native_load": "passed", "stability": stable,

@@ -177,6 +177,49 @@ class TissueActions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "escapes run"):
             suite.bounded(self.root, "..", "outside.json")
 
+    def test_named_fractures_bind_to_archive_and_survive_replay(self):
+        raw, path = self.capture_grasp()
+        edges = [r[:2] for r in raw["initial_object"]["beam_stress"]["beams"]]
+        raw["initial_object"]["tissue_beam_state"] = [[j, a, b, False] for j, (a, b) in enumerate(edges)]
+        for i, row in enumerate(raw["samples"]):
+            body = row["body"]
+            body["tissue_beam_state"] = [[2, *reversed(edges[2]), True]] if i >= 80 else []
+            body["broken_beams"] = int(i >= 80)
+        path.write_text(json.dumps(raw))
+        r = suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]
+        self.assertEqual(r["status"], "failed")
+        metrics = r["native"]["metrics"]
+        first = {"phase": "descend", "physics_step": 8100, "object_total": 1, "arm_total": 0,
+                 "new_tissue_beams": [{"native_index": 2, "nodes": sorted(edges[2])}]}
+        self.assertTrue(metrics["named_tissue_breaks_available"])
+        self.assertEqual(metrics["breakage_events"], [first])
+        self.assertEqual(metrics["first_observed_break"], first)
+        # Old receipts can identify a count transition without naming its beam.
+        del raw["initial_object"]["tissue_beam_state"]
+        for row in raw["samples"]:
+            del row["body"]["tissue_beam_state"]
+        path.write_text(json.dumps(raw))
+        old = suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]["native"]["metrics"]
+        self.assertFalse(old["named_tissue_breaks_available"])
+        self.assertEqual(old["first_observed_break"], dict(first, new_tissue_beams=None))
+
+    def test_rejects_changed_indices_missing_flags_and_invalid_break_increments(self):
+        asset = {"beams": [["a","b"],["b","c"]], "counts": {"authored_nodes":3,"beams":2}}
+        settled = {"broken_beams":0, "arm_broken_beams":0, "tissue_beam_state": [[0,"a","b",False],[1,"b","c",False]]}
+        def event(step, flags, n):
+            return {"state":{"physics_steps":step}, "phase":"hold",
+                    "body":{"broken_beams":n,"arm_broken_beams":0,"tissue_beam_state":flags}}
+        first = event(100, [[0,"a","b",True]], 1)
+        for bad in (event(200, [[0,"b","c",True]], 1), event(200, [], 1),
+                    event(200, [[0,"a","b",True],[1,"b","c",True]], 1)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                suite.fracture_history({"initial_clock":{"physics_steps":0},"initial_object":settled,
+                                       "samples":[first,bad]}, asset)
+        broken_topology = dict(settled, tissue_beam_state=[[0,"a","b",False],[1,"a","c",False]])
+        with self.assertRaisesRegex(ValueError,"submitted topology"):
+            suite.fracture_history({"initial_clock":{"physics_steps":0},"initial_object":broken_topology,
+                                   "samples":[]}, asset)
+
     def test_drop_requires_actual_breaks_and_valid_clock_before_control_gets_credit(self):
         asset = {"nodes":{"n":(0.,0.,0.)}, "counts":{"authored_nodes":8, "beams":12},"body":"fixture"}
         raw = dict(schema="openbeam.object-contact/1", step_s=.0005, sample_interval_steps=100,
