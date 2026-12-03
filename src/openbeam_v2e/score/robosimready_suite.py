@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 
 from openbeam_v2e.schema import jsonio
+from .robosimready_demos import public_demo_item, public_demo_score
+from .robosimready_scenes import public_scene_measures, public_scene_score
 
 
 ITEM = {"objects": "case_id", "scenes": "scene_id", "demos": "episode"}
@@ -18,6 +20,7 @@ TASK_STATUSES = ("pass", "reconstruction_failure", "task_failure", "executor_inc
 REPLAY = ("contact_points", "free_space", "replay_outcome")
 # Table S5 describes this release. Its checksum catalog pins the item references and both engines' protocols.
 PUBLIC_OBJECT_CHECKSUMS = "675be8c91c852e26570f5cb7b4ae09dcb91d6bf7342f4d0cf56076a09d3353a7"
+PUBLIC_MANIFEST_SHA256 = "7988cf29baf1aa56d3fdae567667f399e0580c29af647beaa27425f1ff1d4949"
 # Canonical JSON of {relative .py path: SHA-256 of Git blob bytes} for all 85 files
 # in src/robosimready/evaluation at 7f2aa14, the shared object report_header on both engines.
 PUBLIC_OBJECT_EVALUATOR_SHA256 = "211b675ddf281a29e0c820b5069104b5f2a79bc89d6df820335c65ba938f5a3e"
@@ -70,6 +73,7 @@ def catalog(checkout, track_filter, engine_filter, object_data=None):
     require(track_filter is None or track_filter in tracks, f"unknown benchmark track {track_filter!r}")
     require(engine_filter is None or engine_filter in engines, f"unknown benchmark engine {engine_filter!r}")
     checks = pinned_json(folder / "CHECKSUMS.json", manifest["checksums"]["sha256"])
+    public_release = jsonio.canonical_sha256(manifest) == PUBLIC_MANIFEST_SHA256
     references = None
     if object_data is not None:
         require(track_filter in (None, "objects"), "public object scoring requires the objects track")
@@ -105,6 +109,12 @@ def catalog(checkout, track_filter, engine_filter, object_data=None):
                             f"frozen object reference mismatch for {item}")
                 hashes[item] = h
             groups[track, engine] = {"version": version, "protocols": hashes}
+            if public_release and track == "scenes":
+                groups[track, engine]["room_protocols"] = frozen["protocols"]
+                groups[track, engine]["type_references"] = {
+                    i: checks[f"scenes/{i}/groundtruth/object_dynamics.json"] for i in ids}
+            if public_release and track == "demos":
+                groups[track, engine]["public_demos"] = True
             if track == "objects" and references is not None:
                 groups[track, engine]["references"] = references
     return groups, manifest
@@ -307,7 +317,7 @@ def reported_file_hashes(report, key):
     return jsonio.canonical_sha256(files)
 
 
-def object_report_identity(report):
+def report_identity(report):
     code = reported_file_hashes(report, "evaluator_code_sha256")
     submission = reported_file_hashes(report, "submission_files")
     files = report.get("submission_files") or {}
@@ -420,6 +430,27 @@ def public_object_score(rows, references):
             "required_evaluator_file_map_sha256": PUBLIC_OBJECT_EVALUATOR_SHA256, "references": references}
 
 
+def public_composites(cohorts):
+    """Average complete public track scores within the same engine and supplied cohort."""
+    fields = {"scenes": ("public_scene_track", "scene_track_score_0_100"),
+              "objects": ("public_object_track", "object_track_score_0_100"),
+              "demos": ("public_demo_track", "demo_track_score_0_100")}
+    engines = {}
+    for cohort in cohorts:
+        track = cohort["track"]
+        section, metric = fields[track]
+        scores = engines.setdefault(cohort["engine"], {})
+        scores[track] = cohort.get(section, {}).get(metric)
+    results = {}
+    for engine, scores in engines.items():
+        if scores.keys() == fields.keys():
+            complete = all(value is not None for value in scores.values())
+            results[engine] = {"complete": complete, "track_scores_0_100": scores,
+                               "overall_score_0_100": math.fsum(scores.values()) / 3 if complete else None,
+                               "rank_verified": False, "generation_provenance_verified": False}
+    return results
+
+
 def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None, benchmark_data=None):
     """Compare official, unmodified report cohorts without executing benchmark or submission code."""
     root = Path(run).resolve()
@@ -428,6 +459,11 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
     rows = {key: {} for key in groups}
     for path in sorted(root.rglob("report.json")):
         require(path.resolve().is_relative_to(root), "official report path escapes supplied directory")
+        # A demo receipt keeps the submitted files beside the evaluator report.
+        # Assets may themselves contain files named report.json.
+        if any(p.name == "submission" and (root / p.parent / "demo-evidence.json").is_file()
+               for p in path.relative_to(root).parents):
+            continue
         try:
             raw = path.read_bytes()
             report = jsonio.loads(raw.decode("utf-8"))
@@ -449,11 +485,18 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
             result = demo_outcome(report) if t == "demos" else object_or_scene(report)
             if t == "objects" and report.get("material") == "deformable":
                 result["deformation_probe"] = deformable_probe(report)
+            report_hash = hashlib.sha256(raw).hexdigest()
             if "references" in group:
-                result["public_object_evidence"] = object_report_identity(report)
+                result["public_object_evidence"] = report_identity(report)
                 result["public_object_measures"] = public_object_measures(report, result, group["references"][item])
+            if "room_protocols" in group:
+                result["public_scene_evidence"] = report_identity(report)
+                result["public_scene_measures"] = public_scene_measures(
+                    report, result, group["room_protocols"][item], group["type_references"][item])
+            if group.get("public_demos"):
+                result.update(public_demo_item(report, result, report_path=path, report_sha256=report_hash))
             rows[t, e][item] = dict(result, report=relative.as_posix(), protocol_sha256=report["protocol_sha256"],
-                                     report_sha256=hashlib.sha256(raw).hexdigest())
+                                     report_sha256=report_hash)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
     cohorts = []
@@ -463,4 +506,12 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
                         "missing_ids": [i for i in group["protocols"] if i not in seen], "reports": seen})
         if "references" in group:
             cohorts[-1]["public_object_track"] = public_object_score(seen, group["references"])
-    return {"schema": "v2e.robosimready-suite/1", "manifest_sha256": jsonio.canonical_sha256(manifest), "cohorts": cohorts}
+        if "room_protocols" in group:
+            cohorts[-1]["public_scene_track"] = public_scene_score(seen, group["protocols"])
+        if group.get("public_demos"):
+            cohorts[-1]["public_demo_track"] = public_demo_score(seen, group["protocols"])
+    manifest_hash = jsonio.canonical_sha256(manifest)
+    result = {"schema": "v2e.robosimready-suite/1", "manifest_sha256": manifest_hash, "cohorts": cohorts}
+    if track is None and benchmark_data is not None and manifest_hash == PUBLIC_MANIFEST_SHA256:
+        result["public_composites"] = public_composites(cohorts)
+    return result

@@ -167,6 +167,34 @@ The evaluator's shared object report header lists a SHA-256 for every Python fil
 
 An explicitly unloadable submission earns zero in each applicable category. An inconclusive softness probe earns zero positive softness credit and retains its original verdict. A recorded rejection of an object by the probe workcell likewise supplies no positive credit. Missing reports, evaluator faults and outstanding required measurements leave `object_track_score_0_100` null. Each category lists its eligible count, verified count, confirmed points and unverified IDs. When complete, the object subscore assigns half its weight to Interaction and one sixth each to Geometry, Dynamic and Material. The paper's overall ranking also requires the room and demonstration tracks. [Paper §§4–5 and Appendix E, Table S5](https://arxiv.org/html/2612.00957v1) · [Release object references](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/objects/cases.py)
 
+### Public Scene Real2Sim and overall scores
+
+For the pinned public release, `--track scenes` scores each of the 86 rooms.
+Layout averages annotated object recall and body-type correctness. Appearance
+uses mean SSIM across the source views. Geometry averages the 5 cm and 10 cm
+surface F-scores in the registered room frame. Dynamic measures physical
+validity. Interaction uses the room's pass rate across its resolved task
+catalog, including both robots and multi-step chains. A room that fails
+simulation readiness earns zero interaction credit even when some of its robot
+tasks succeed. Each room has equal weight. The scorer records where a robot
+profile, reference, measurement or evaluator identity is missing.
+[Room protocol and scoring, §5 and Appendix E](https://arxiv.org/html/2612.00957v1#A5)
+
+The fresh report importer checks the release's evaluator file hashes and each
+room's frozen task catalog. The reported submission file hashes identify the
+asset. Independent execution receipts establish which bytes actually ran.
+The JSON lists per-room measurements, verified counts and incomplete components.
+Public room scores assign half the weight to Interaction and one eighth each to
+Layout, Appearance, Geometry and Dynamic.
+[Official room evaluator](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/scenes/evaluate.py)
+
+Point the suite at one generator's full cohort and supply `--benchmark-data`
+for the object references. Omit `--track` to obtain one overall score per
+engine. V2E averages the three complete track scores and leaves the overall
+score empty while any track is incomplete. A competitive ranking also requires
+independent verification of generation inputs, timing and methods for that cohort.
+[Public 45-minute comparisons, Table S5](https://arxiv.org/html/2612.00957v1#A1.T5)
+
 ## Honesty rules
 
 A reference that is itself an engine run, or engine-rendered synthetic truth, is labelled in

@@ -103,6 +103,16 @@ def test_stale_and_inconsistent_reports_fail_ingestion(release,tmp_path,mutation
         score_robosimready_suite(run, benchmark_checkout=release[0], engine="mujoco", track="objects")
 
 
+def test_archived_demo_submission_may_contain_its_own_report(release, tmp_path):
+    root = tmp_path / "reports"
+    parent = root / "demos-1"
+    write(parent / "report.json", dict(header(release, "demos", "demos-1"), status="no_scene", passed=False))
+    write(parent / "demo-evidence.json", {})
+    write(parent / "submission" / "analysis" / "report.json", {"asset_author_notes": "preflight"})
+    result = score_robosimready_suite(root, benchmark_checkout=release[0], track="demos", engine="mujoco")
+    assert result["cohorts"][0]["reported_items"] == 1
+
+
 def test_duplicate_cohort_item_and_changed_release_are_rejected(release,tmp_path):
     run = tmp_path / "reports"
     for d in ("a","b"):
