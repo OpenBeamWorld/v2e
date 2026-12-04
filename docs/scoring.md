@@ -281,6 +281,29 @@ The mesh archive has the receipt’s basename and an `.npz` extension. It contai
 
 V2E matches marker identities once using the first observation. Each match must fall within half the minimum nominal marker spacing. It follows those same material points with tetrahedral interpolation and reports displacement error in millimetres and fractional triangle-area-change error in percentage points. The two controls are a stationary specimen and a through-height affine displacement driven by the same fixture. GAUGE’s 24 published face rows contain 12 unique triangles, all on one side. The displacement metric uses all 28 markers. These measurements carry no RoboSimReady leaderboard weight.
 
+## Deformable rest-mesh transfer
+
+```sh
+python -m pip install '.[usd]'
+openbeam-v2e score usd-submission --profile deformable-interop \
+  --benchmark-data observed-flex/scene.xml --out rest-transfer.json
+```
+
+Use an explicit, world-coordinate direct flex in the reference MJCF and a
+standalone OpenUSD package containing `scene.usda` and `meta.json`. The profile
+compares corresponding vertices in metres, ordered triangles or tetrahedra,
+rest coordinates, total mass, Young's modulus, Poisson's ratio, density and
+sheet thickness. The source mass divided by its integrated material volume
+gives the reference density. Each physical value has a relative tolerance of
+one part per million. The position check requires exact agreement after
+conversion to the USD point precision and reports distances to the original
+double-precision source.
+
+The report includes both source file identities, the submitted manifest
+identity and the Pixar and NVIDIA schema versions. It measures authored asset
+transfer. Evaluating contact forces, grasp success or RoboSimReady rank
+requires separate simulation evidence. [RoboSimReady deformable asset contract](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/generation/prompts/objects_deformable/isaac.md)
+
 ## Whole-specimen tissue compression
 
 The `tissue-compression` profile compares predicted compressive forces to the published rheometer measurements of 58 cylindrical specimens from seven excised porcine spinal cords. The fixed split uses nine specimens from donor 1 for calibration and retains all 49 specimens from donors 2–7 for evaluation. These measurements describe bulk specimen compression. Organ-level response, injury, surgical performance and clinical accuracy require separate validation. [Data and CC BY 4.0 licence](https://zenodo.org/records/17152951) · [Neumann et al., Acta Biomaterialia](https://doi.org/10.1016/j.actbio.2026.04.036)

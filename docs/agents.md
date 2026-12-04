@@ -64,6 +64,8 @@ The MCP workspace must contain each input, including the benchmark checkout. [Sc
 
 For measured tissue compression, pass `{"run":"predictions.json","profile":"tissue-compression","benchmark_data":"rheometer.zip","out":"scores/compression.json"}`. Receipt and archive must both be inside the agent workspace.
 
+For a cross-engine rest-mesh check, pass `{"run":"usd-submission","profile":"deformable-interop","benchmark_data":"observed-flex/scene.xml","out":"scores/rest-transfer.json"}`. Install the optional `usd` dependency group. The score records vertex errors in metres, connectivity and material agreement.
+
 ### Safety rules
 
 - **The workspace is a sandbox.** Every path argument is resolved inside `--root`; absolute paths

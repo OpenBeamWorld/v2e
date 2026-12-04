@@ -17,7 +17,7 @@ from typing import Any
 __all__ = ["SCORE_PROFILES", "SCORE_SCHEMA_ID", "REPEAT_SCHEMA_ID", "CLAIM_CLASSES", "SCORE_SCHEMA", "REPEAT_SCHEMA"]
 
 SCORE_PROFILES = ("worlds", "tissue-actions", "robosimready", "robosimready-suite", "gauge-stretch", "native-drop",
-                  "tissue-compression")
+                  "tissue-compression", "deformable-interop")
 SCORE_SCHEMA_ID = "v2e.score/1"
 REPEAT_SCHEMA_ID = "v2e.score_repeat/1"
 CLAIM_CLASSES = ("native", "emulated", "scripted", "incomplete", "test_double", "unknown")

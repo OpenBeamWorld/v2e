@@ -114,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reconstruction", help="worlds: reference world package")
     p.add_argument("--case-id", help="robosimready: required object case identifier")
     p.add_argument("--benchmark-checkout", help="RoboSimReady checkout with the frozen benchmark manifest and checksums")
-    p.add_argument("--benchmark-data", help="RoboSimReady or GAUGE data directory, or tissue-compression rheometer.zip.")
+    p.add_argument("--benchmark-data", help="RoboSimReady or GAUGE data directory, rheometer ZIP, or source MJCF for deformable-interop.")
     p.add_argument("--objects", help="external submitted objects.json for robosimready or native-drop")
     p.add_argument("--contact-report", help="native-drop: fixed-step contact.json from OpenBeam's local or hosted drop probe")
     p.add_argument("--grasp-report", help="robosimready: native gripper report for the submitted ZIP")
