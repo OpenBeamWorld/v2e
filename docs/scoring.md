@@ -291,8 +291,8 @@ openbeam-v2e score usd-submission --profile deformable-interop \
   --benchmark-data observed-flex/scene.xml --out rest-transfer.json
 ```
 
-Use an explicit, world-coordinate direct flex in the reference MJCF and a
-standalone OpenUSD package containing `scene.usda` and `meta.json`. The profile
+Supply a free, world-coordinate deformable in the reference MJCF and a standalone
+OpenUSD package containing `scene.usda` and `meta.json`. The profile
 compares corresponding vertices in metres, ordered triangles or tetrahedra,
 rest coordinates, total mass, Young's modulus, Poisson's ratio, density and
 sheet thickness. The source mass divided by its integrated material volume
@@ -300,6 +300,19 @@ gives the reference density. Each physical value has a relative tolerance of
 one part per million. The position check requires exact agreement after
 conversion to the USD point precision and reports distances to the original
 double-precision source.
+
+The MJCF can describe a direct triangle or tetrahedral `flexcomp`. For a tissue
+volume it can also describe one full-DOF tetrahedral `flex` attached to explicit
+world bodies. Each vertex body has an identity frame, a centered inertial and
+three unrestricted orthogonal XYZ slides. The flex body list gives the vertex
+order and each local vertex offset is zero. V2E independently checks that the
+mass of each body equals the source density times one quarter of the summed
+signed volumes of its incident tetrahedra. Each tetrahedron must have positive
+volume and each vertex mass must agree within one part per million. The report
+records the largest relative mass error in `source_mass_model`. This checks the
+MJCF mass distribution. The USD comparison covers geometry and bulk material
+properties. Measuring how either engine distributes dynamic loads requires a
+separate simulation.
 
 The report includes both source file identities, the submitted manifest
 identity and the Pixar and NVIDIA schema versions. It measures authored asset
