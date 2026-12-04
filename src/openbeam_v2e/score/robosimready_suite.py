@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 from openbeam_v2e.schema import jsonio
-from .robosimready_demos import public_demo_item, public_demo_score
+from .robosimready_demos import public_demo_item, public_demo_score, replay_diagnostics
 from .robosimready_files import submission_inventory
 from .robosimready_grasp import GRASP_TASK, grasp_summary, object_grasp
 from .robosimready_scenes import public_scene_measures, public_scene_score
@@ -178,6 +178,7 @@ def demo_outcome(report):
         passed = all(checks.values())
         check_summary(tasks, {"verdict": checks, "passed": passed}, "demo replay")
         result["replay_checks"] = checks
+        result["replay_diagnostics"] = replay_diagnostics(tasks["replay"])
     else:
         passed = False
     check_summary(report, {"passed": passed}, "demo")

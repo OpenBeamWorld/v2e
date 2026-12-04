@@ -8,7 +8,7 @@ import pytest
 from openbeam_v2e import cli
 from openbeam_v2e.schema import jsonio
 from openbeam_v2e.score import score_run
-from openbeam_v2e.score.robosimready_suite import REPLAY, score_robosimready_suite
+from openbeam_v2e.score.robosimready_suite import REPLAY, demo_outcome, score_robosimready_suite
 
 
 def write(path, value):
@@ -101,6 +101,31 @@ def test_stale_and_inconsistent_reports_fail_ingestion(release,tmp_path,mutation
     write(run / "objects-1/report.json", report)
     with pytest.raises(ValueError, match=message):
         score_robosimready_suite(run, benchmark_checkout=release[0], engine="mujoco", track="objects")
+
+
+def test_demo_gripper_diagnostics_distinguish_missed_grasp_from_measured_zero():
+    replay = {
+        "contact_points": {"pass": False, "grasp_hit": False},
+        "free_space": {"pass": False, "first_contact_step": 0, "contact_steps": 3, "max_contact_force_n": 1.5},
+        "replay_outcome": {"pass": False, "flange_rise_m": .08, "object_rise_m": -.002,
+                           "mean_pad_force_n": 0, "rose_with_gripper": False, "relation_ok": True},
+    }
+    report = {"status": "scored", "passed": False, "dynamic": {"tasks": {
+        "replay": replay, "verdict": dict.fromkeys(REPLAY, False), "passed": False}}}
+    outcome = demo_outcome(report)
+    diagnostic = outcome["replay_diagnostics"]
+    assert diagnostic["grasp_hit"] is False and diagnostic["position_error_m"] is None
+    assert diagnostic["first_contact_step"] == 0 and diagnostic["mean_pad_force_n"] == 0
+    assert diagnostic["object_rise_m"] == -.002 and diagnostic["relation_ok"] is True
+    assert outcome["measurements"]["replay_passed"] is False
+    for section, key, invalid in (("replay_outcome", "mean_pad_force_n", -3),
+                                  ("contact_points", "position_error_m", float("nan")),
+                                  ("free_space", "contact_steps", True),
+                                  ("contact_points", "grasp_hit", 0)):
+        replay[section][key] = invalid
+        with pytest.raises(ValueError, match=key):
+            demo_outcome(report)
+        del replay[section][key]
 
 
 def test_archived_demo_submission_may_contain_its_own_report(release, tmp_path):

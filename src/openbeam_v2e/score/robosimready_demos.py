@@ -17,6 +17,43 @@ MEASURES = (*COMPONENTS, "interaction")
 PUBLIC_DEMO_SOURCE_SHA256 = "2b5cca58e0886122c925b869f413a74068f6e8429b6d969ed48dc89305e644d4"
 
 
+def replay_diagnostics(replay):
+    """Extract measured gripper evidence, retaining missing values from either engine."""
+    fields = {
+        "contact_points": {
+            bool: ("grasp_hit", "position_ok", "width_ok", "release_ok"),
+            float: ("logged_opening_m", "width_m", "width_error_m", "position_error_m",
+                    "release_xy_error_m", "release_z_error_m"),
+        },
+        "free_space": {
+            int: ("contact_steps", "first_contact_step"),
+            float: ("max_contact_force_n",),
+        },
+        "replay_outcome": {
+            bool: ("rose_with_gripper", "relation_ok"),
+            float: ("flange_rise_m", "object_rise_m", "slip_in_gripper_m", "mean_pad_force_n"),
+        },
+    }
+    result = {}
+    for section, groups in fields.items():
+        for kind, names in groups.items():
+            for name in names:
+                value = replay[section].get(name)
+                if value is not None:
+                    if kind is float:
+                        valid = type(value) in (int, float) and math.isfinite(value)
+                        if name not in ("flange_rise_m", "object_rise_m"):
+                            valid = valid and value >= 0
+                    elif kind is int:
+                        valid = type(value) is int and value >= 0
+                    else:
+                        valid = type(value) is bool
+                    if not valid:
+                        raise ValueError(f"invalid demo replay measurement {name}")
+                result[name] = value
+    return result
+
+
 def _evidence(report, report_path, report_sha256):
     parent = Path(report_path).parent.resolve()
     receipt = parent / "demo-evidence.json"
