@@ -355,6 +355,14 @@ one second of ordinary gravity. An output lacking a stable supported candidate r
 original package. Use the existing `demo_rods` method when independently measured silhouettes
 are required.
 
+## Measuring round containers from video
+
+`openbeam_v2e.reconstruct.round_vessel.measure_round_vessel` estimates the center, base radius, rim radius and height of a cup, mug, bowl or pot. Supply the two calibrated exterior videos, a prior center and exterior dimensions in metres, the supporting plane height, and the observed position of the object at pickup or deposit. Use `role="source"` for a vessel that the action empties and `role="target"` for a vessel that receives an object.
+
+The estimator measures the empty opening at two distinct times in both cameras. It compares the projected rim, bottom and sides with image gradients, checks stationary surface pixels, and checks whether the proposed outline is still visible at the opposite end of the action. Nominal dimensions limit the search. The returned evidence includes the two independent fits, frame indices and per-camera scores. An ambiguous measurement returns `accepted=False`.
+
+`add_round_shell(asset, body, **result["geometry"], material=properties)` builds a fixed open MJCF body from an accepted fit. The base and twenty convex side sections share a wall thickness of 5.5% of the smaller radius, bounded to 1.8–5 mm. This thickness is an engineering prior. The function returns it in metres and preserves the supplied material and contact properties. Once the scene is saved, `check_round_shell(scene, body_name="target", **result["geometry"])` checks that six rays reach the physical floor and eight reach the interior walls. To test the empty opening of a loaded vessel, pass the moved object’s body name as `exclude_body`.
+
 ## Recovering open rigid containers
 
 `python -m openbeam_v2e.reconstruct.demo_containers INPUTS PRIOR OUTPUT` converts a solid receiver into an open box when the instruction explicitly places an object inside a box, crate, cutlery holder or utensil holder. The original exterior dimensions, body pose, density and friction carry over. The floor and four walls share an engineering thickness of 4.5% of the smaller horizontal dimension, bounded to 1.8â€“5 mm.
