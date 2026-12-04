@@ -278,7 +278,14 @@ must agree on the furniture class and surface position.
 The landmark array has shape `(N, 3)` in metres. Each view archive contains
 `rgb` (uint8 RGB), `depth` (camera-axis depth), `classes` (integer class IDs),
 `camera_matrix` (3 × 3 intrinsics), and `world_from_camera` (4 × 4 rigid
-transform with camera axes right, down, forward). Images share a pixel grid.
+transform with camera axes right, down, forward). RGB and classes share the
+original camera pixel grid. When a depth estimator resizes or crops that same
+optical view, include `depth_camera_matrix` in the view archive. This 3 × 3
+matrix describes the actual depth pixels, including any principal-point
+shift from a crop. V2E maps the depth onto the original camera rays before
+landmark calibration. A depth pixel with missing interpolation support stays
+unavailable. Depth captured from a different optical center needs separate
+geometric registration.
 Set the class IDs to the vocabulary used by your segmentation model. Output
 includes contributing frame IDs, held-out depth errors, and the 5th and 95th
 percentile coordinates of the visible, corroborated surface in metres.

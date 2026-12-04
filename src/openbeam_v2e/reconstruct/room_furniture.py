@@ -11,25 +11,53 @@ import numpy as np
 from .room_depth import Observation, calibrate_depth, supported_surfaces
 
 
+def _intrinsics(value):
+    k = np.asarray(value, dtype=float)
+    if (k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0
+            or not np.allclose(k[2], [0, 0, 1]) or np.linalg.det(k) <= 0):
+        raise ValueError("Expected a finite, invertible camera matrix with positive focal lengths")
+    return k
+
+
+def _depth_on_rgb_grid(depth, depth_matrix, rgb_matrix, rgb_shape):
+    """Resample camera-axis depth from a resized or cropped grid of the same camera."""
+    import cv2
+
+    h, w = rgb_shape
+    rgb_to_depth = _intrinsics(depth_matrix) @ np.linalg.inv(rgb_matrix)
+    valid = np.isfinite(depth) & (depth > 0)
+    # Require every contributing sample to be valid, including at cropped edges.
+    # Invalid depth and pixels outside the measured field of view stay missing.
+    flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    weight = cv2.warpPerspective(valid.astype(np.float32), rgb_to_depth, (w, h), flags=flags)
+    values = np.where(valid, depth, 0).astype(float)
+    aligned = cv2.warpPerspective(values, rgb_to_depth, (w, h), flags=flags)
+    aligned[weight < 1] = np.nan
+    return aligned
+
+
 def measure_view(frame, *, rgb, depth, classes, camera_matrix, world_from_camera,
-                 landmarks_m, furniture_labels):
+                 landmarks_m, furniture_labels, depth_camera_matrix=None):
     """Return independently calibrated surface components in world metres.
 
     Camera axes are right, down, forward. The 4x4 rigid transform maps camera
-    coordinates to world metres. Only entries in furniture_labels are exported.
+    coordinates to world metres. A resized or cropped depth map of the same
+    optical view may supply its own intrinsics. Only listed labels are exported.
     """
     import cv2
 
     rgb, depth, classes = np.asarray(rgb), np.asarray(depth), np.asarray(classes)
-    k = np.asarray(camera_matrix, dtype=float)
+    k = _intrinsics(camera_matrix)
     pose = np.asarray(world_from_camera, dtype=float)
     points = np.asarray(landmarks_m, dtype=float)
-    if depth.ndim != 2 or classes.shape != depth.shape or rgb.shape != (*depth.shape, 3):
-        raise ValueError("RGB, depth and integer class images must share their pixel grid")
+    if depth.ndim != 2 or depth.size == 0 or classes.ndim != 2 or classes.size == 0 or rgb.shape != (*classes.shape, 3):
+        raise ValueError("Expected a depth map and RGB and class images on the same pixel grid")
+    if depth_camera_matrix is not None:
+        depth = _depth_on_rgb_grid(depth, depth_camera_matrix, k, classes.shape)
+    elif depth.shape != classes.shape:
+        raise ValueError("A separate depth pixel grid requires depth_camera_matrix")
     if rgb.dtype != np.uint8 or not np.issubdtype(classes.dtype, np.integer):
         raise ValueError("Expected uint8 RGB pixels and integer class IDs")
-    if k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0 or not np.allclose(k[2], [0, 0, 1]):
-        raise ValueError("Expected a camera matrix with positive focal lengths")
     if pose.shape != (4, 4) or not np.isfinite(pose).all() or not np.allclose(pose[3], [0, 0, 0, 1]):
         raise ValueError("Expected a finite world_from_camera transform")
     rotation = pose[:3, :3]
@@ -87,7 +115,9 @@ def reconstruct(source):
         if not isinstance(frame, int) or frame in calibration:
             raise ValueError("Each registered frame needs a unique integer ID")
         with np.load(source.parent/view["arrays"], allow_pickle=False) as arrays:
+            depth_k = arrays["depth_camera_matrix"] if "depth_camera_matrix" in arrays else None
             parts, fit = measure_view(frame, landmarks_m=landmarks, furniture_labels=furniture,
+                                      depth_camera_matrix=depth_k,
                                       **{name: arrays[name] for name in (
                                           "rgb", "depth", "classes", "camera_matrix", "world_from_camera")})
         observed.extend(parts)

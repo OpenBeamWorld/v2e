@@ -57,7 +57,36 @@ def test_nonfinite_coordinates_are_rejected():
         supported_surfaces([sample(0, 0), bad])
 
 
-def test_registered_camera_files_locate_real_surface_in_metres(tmp_path):
+def test_depth_from_a_cropped_camera_grid_uses_only_observed_pixels():
+    pytest.importorskip("cv2")
+    from openbeam_v2e.reconstruct.room_furniture import _depth_on_rgb_grid
+
+    k = np.array([[100, 0, 10], [0, 100, 8], [0, 0, 1.]])
+    crop = np.array([[.5, 0, -1], [0, .5, -2], [0, 0, 1.]])
+    y, x = np.mgrid[:7, :8]
+    depth = (1 + .1*x + .2*y).astype(float)
+    depth[3, 3] = np.nan
+    aligned = _depth_on_rgb_grid(depth, crop @ k, k, (20, 24))
+    assert aligned[6, 5] == pytest.approx(1 + .1*1.5 + .2*1)
+    assert np.isnan(aligned[9, 7])  # Bilinear footprint touches the missing sample.
+    assert np.isnan(aligned[2, 3]) and np.isnan(aligned[11, 1])
+    assert aligned[4, 2] == depth[0, 0]
+    with pytest.raises(ValueError, match="camera matrix"):
+        _depth_on_rgb_grid(depth, np.zeros((3, 3)), k, (20, 24))
+
+
+def test_separate_depth_grid_requires_its_actual_intrinsics():
+    pytest.importorskip("cv2")
+    from openbeam_v2e.reconstruct.room_furniture import measure_view
+
+    with pytest.raises(ValueError, match="requires depth_camera_matrix"):
+        measure_view(0, rgb=np.zeros((96, 144, 3), np.uint8), classes=np.zeros((96, 144), np.uint8),
+                     depth=np.ones((48, 72)), camera_matrix=np.eye(3), world_from_camera=np.eye(4),
+                     landmarks_m=np.empty((0, 3)), furniture_labels={})
+
+
+@pytest.mark.parametrize("processed_grid", [False, True])
+def test_registered_camera_files_locate_real_surface_in_metres(tmp_path, processed_grid):
     import json
 
     pytest.importorskip("cv2")
@@ -79,8 +108,13 @@ def test_registered_camera_files_locate_real_surface_in_metres(tmp_path):
         pixels = np.zeros((h, w, 3), dtype=np.uint8)
         pixels[label] = [128, 64, 0]
         file = f"frame{frame}.npz"
-        np.savez(tmp_path/file, rgb=pixels, depth=np.ones((h, w)), classes=np.uint8(label),
-                 camera_matrix=k, world_from_camera=pose)
+        options = {}
+        shape = (h, w)
+        if processed_grid:
+            options["depth_camera_matrix"] = np.array([[.5, 0, -2], [0, .5, -3], [0, 0, 1]]) @ k
+            shape = (h//2-6, w//2-4)
+        np.savez(tmp_path/file, rgb=pixels, depth=np.ones(shape), classes=np.uint8(label),
+                 camera_matrix=k, world_from_camera=pose, **options)
         manifest["views"].append({"frame": frame, "arrays": file})
     spec = tmp_path/"views.json"
     spec.write_text(json.dumps(manifest))
