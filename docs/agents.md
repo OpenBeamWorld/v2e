@@ -66,6 +66,8 @@ For measured tissue compression, pass `{"run":"predictions.json","profile":"tiss
 
 For a cross-engine rest-mesh check, pass `{"run":"usd-submission","profile":"deformable-interop","benchmark_data":"observed-flex/scene.xml","out":"scores/rest-transfer.json"}`. Install the optional `usd` dependency group. The score records vertex errors in metres, connectivity and material agreement.
 
+For a native Gaussian export, pass `{"run":"splats","profile":"tissue-splats","benchmark_data":"asset.zip","grasp_report":"grasp-report.json","out":"scores/splats.json"}`. The score checks the visible centres, covariances and omitted cells against the original physics recording.
+
 ### Safety rules
 
 - **The workspace is a sandbox.** Every path argument is resolved inside `--root`; absolute paths

@@ -522,7 +522,9 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         raise ValueError(f"{profile} accepts only benchmark_data and a recorded receipt")
     if profile == "native-drop" and any(v is not None for k, v in benchmark_args.items() if k != "objects"):
         raise ValueError("native-drop accepts a package, contact_report and optional objects manifest")
-    if profile not in ("robosimready", "robosimready-suite", "gauge-stretch", "tissue-compression", "native-drop", "deformable-interop") and any(value is not None for value in benchmark_args.values()):
+    if profile == "tissue-splats" and any(v is not None for k, v in benchmark_args.items() if k not in ("benchmark_data", "grasp_report")):
+        raise ValueError("tissue-splats accepts an export directory, benchmark_data package and grasp_report")
+    if profile in ("worlds", "tissue-actions") and any(value is not None for value in benchmark_args.values()):
         supplied = ", ".join(key for key, value in benchmark_args.items() if value is not None)
         raise ValueError(f"{supplied} requires the robosimready profile")
     if profile == "worlds":
@@ -539,6 +541,12 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
             from openbeam_v2e.score.tissue_actions import score_native_drop
 
             report = score_native_drop(path, Path(contact_report), Path(objects) if objects is not None else None)
+        elif profile == "tissue-splats":
+            if benchmark_data is None or grasp_report is None:
+                raise ValueError("tissue-splats requires the original package in benchmark_data and the native grasp_report")
+            from openbeam_v2e.score.tissue_splats import score_tissue_splats
+
+            report = score_tissue_splats(path, Path(benchmark_data), Path(grasp_report))
         elif profile == "deformable-interop":
             if benchmark_data is None:
                 raise ValueError("deformable-interop requires benchmark_data pointing to a source MJCF file")

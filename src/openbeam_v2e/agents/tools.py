@@ -417,7 +417,7 @@ def _score(ctx: AgentContext, args: Mapping[str, Any]) -> Mapping[str, Any]:
             benchmark[key] = args[key]
     if "contact_report" in benchmark and profile != "native-drop":
         raise ToolFailure("bad_arguments", "contact_report requires the native-drop profile")
-    if benchmark and profile not in ("robosimready", "robosimready-suite", "gauge-stretch", "tissue-compression", "native-drop", "deformable-interop"):
+    if benchmark and profile in ("worlds", "tissue-actions"):
         raise ToolFailure("bad_arguments", f"{', '.join(benchmark)} requires the robosimready profile")
     try:
         result = steps.call_step("score", run_dir=run, run=run, scene=scene, scene_path=scene,
@@ -607,7 +607,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         "Step 6. Compare a run with reconstructed worlds, score recorded tissue actions, or evaluate an object "
         "submission against a RoboSimReady case. Select a profile for the supplied evidence.",
         {"type": "object", "additionalProperties": False, "required": ["run"], "properties": {
-            "run": {**_PATH, "description": "World or connector run directory, tissue action directory, or submitted JBeam ZIP."},
+            "run": {**_PATH, "description": "World or connector run, tissue action or Gaussian export directory, or submitted asset."},
             "profile": {"type": "string", "enum": list(SCORE_PROFILES), "default": "worlds"},
             "track": {"type": "string", "enum": ["scenes", "objects", "demos"], "description": "Official report cohort track filter."},
             "engine": {"type": "string", "description": "Official report cohort engine filter."},
@@ -615,10 +615,10 @@ TOOLS: tuple[ToolSpec, ...] = (
             "reconstruction": {**_PATH, "description": "Worlds profile: the reconstructed world package."},
             "case_id": {**_PATH, "description": "RoboSimReady object case identifier (required for robosimready)."},
             "benchmark_checkout": {**_PATH, "description": "RoboSimReady checkout containing the benchmark checksum catalog (required)."},
-            "benchmark_data": {**_PATH, "description": "RoboSimReady or GAUGE data directory, rheometer ZIP, or source direct-flex MJCF."},
+            "benchmark_data": {**_PATH, "description": "RoboSimReady or GAUGE data, rheometer ZIP, source direct-flex MJCF, or native tissue ZIP for tissue-splats."},
             "objects": {**_PATH, "description": "External submitted objects.json for robosimready or native-drop."},
             "contact_report": {**_PATH, "description": "Raw OpenBeam contact.json for native-drop."},
-            "grasp_report": {**_PATH, "description": "RoboSimReady native gripper evidence for the submitted ZIP."},
+            "grasp_report": {**_PATH, "description": "Recorded native grasp used for RoboSimReady or tissue-splats scoring."},
             "out": {**_PATH, "description": "Where to write the score JSON."},
         }},
         _score),

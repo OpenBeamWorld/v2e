@@ -304,6 +304,29 @@ identity and the Pixar and NVIDIA schema versions. It measures authored asset
 transfer. Evaluating contact forces, grasp success or RoboSimReady rank
 requires separate simulation evidence. [RoboSimReady deformable asset contract](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/generation/prompts/objects_deformable/isaac.md)
 
+## Gaussian rendering of native tissue
+
+```sh
+openbeam-v2e score splats --profile tissue-splats --benchmark-data asset.zip \
+  --grasp-report grasp-report.json --out splat-score.json
+```
+
+Supply the export directory and the exact SO-101 package and native recording used to produce it.
+V2E reads both uniform and per-axis sampling manifests. It checks the source hashes, 2 kHz
+physics clock, 20 Hz observations and frame identities. Every exported centre is compared in
+metres with trilinear interpolation of the eight recorded nodes. The shape check decodes the
+quaternion and log standard deviations and compares the full covariance matrix against the
+deformation of a uniform material subcell.
+
+Each frame lists any visible cell that should have been withheld and any safe cell that was
+omitted. The independent check covers localized and unlocalized fractures, the sign of the six
+material tetrahedra and a whole-cell orientation certificate. A pass requires agreement on
+visibility, maximum centre error of at most 1 µm and maximum relative covariance error of at
+most 0.00001. A wholly withheld export with correct visibility has no measured position or
+covariance error. The output reports both the number of recorded samples and the subset exported.
+These comparisons measure numerical rendering fidelity. Physical marker error and force error
+have their own measured references. [Gaussian representation](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) · [Deformation of Gaussian covariance](https://xpandora.github.io/PhysGaussian/)
+
 ## Whole-specimen tissue compression
 
 The `tissue-compression` profile compares predicted compressive forces to the published rheometer measurements of 58 cylindrical specimens from seven excised porcine spinal cords. The fixed split uses nine specimens from donor 1 for calibration and retains all 49 specimens from donors 2–7 for evaluation. These measurements describe bulk specimen compression. Organ-level response, injury, surgical performance and clinical accuracy require separate validation. [Data and CC BY 4.0 licence](https://zenodo.org/records/17152951) · [Neumann et al., Acta Biomaterialia](https://doi.org/10.1016/j.actbio.2026.04.036)
