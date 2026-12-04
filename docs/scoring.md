@@ -167,6 +167,14 @@ The `v2e.robosimready-suite/1` report lists every missing manifest ID. An observ
 
 For the official Panda pickup, `panda_grasp` preserves the evaluator's task status and reason. Each recorded control carries its own measured acquisition, bilateral contact fraction, lift, drift, final gap, separation duration and residual force when available. The `panda_grasps` cohort summary counts trials with measured normal actions, measured acquisitions, and trials failing a required metric in each phase. One trial may fail several phases. A missing trajectory supplies no physical measurement. The interaction score retains the released eligibility and denominator. [Upstream object evaluator](https://github.com/RoboSimReady/code/tree/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/objects)
 
+The Panda workcell records how the object settled and its measured width at the
+planned pinch point when available. Both quantities can be measured before a
+gripper trajectory runs. `pre_execution_failure_counts` identifies upstream
+width rejections and unavailable robot paths. A recorded normal action can also
+report the number of steps with tool contact, peak core entry, tracking error
+and material slip. The original task verdict determines interaction credit.
+[RoboSimReady object workcell](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/engines/isaac/deformable.py)
+
 For each object report tagged `deformable`, `deformation_probe` records the official softness verdict. When available, it includes indentation depth in metres, force in newtons, the fraction of the hold spent in contact, and effective contact stiffness in N/m. V2E checks contact-based verdicts against the paired no-contact control and preserves inconclusive results when the probe loses contact. The cohort's `soft_per_measured` divides soft verdicts by all measured softness verdicts. The separate reported-object and status counts show coverage. This test uses the upstream pilot indentation threshold. Effective contact stiffness describes this particular probe and geometry. [RoboSimReady deformable metrics](https://github.com/RoboSimReady/code/blob/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready/evaluation/objects/deformable/metrics.py)
 
 ### Public Object Real2Sim score

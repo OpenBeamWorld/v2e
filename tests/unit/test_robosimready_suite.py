@@ -353,7 +353,8 @@ def test_panda_controls_and_failed_release_stages(public_objects):
     task = rigid["dynamic"]["tasks"]["results"][0]
     task.update(status="task_failure", reason="failed release")
     measured = {"grasp_acquired": True, "target_lift_m": .1, "final_gap_m": .00005,
-                "final_residual_force_N": .027, "bilateral_hold_fraction": 1.0}
+                "final_residual_force_N": .027, "bilateral_hold_fraction": 1.0,
+                "tool_contact_steps": 20, "material_slip_m": None}
     metrics = [{"measurement": key, "value": measured[key], "required": True, "stage": "release",
                 "status": "fail", "unit": unit} for key, unit in (("final_gap_m", "m"), ("final_residual_force_N", "N"))]
     task["controls"] = {"normal": {"measurements": measured, "score": {"control": "normal", "status": "fail", "metrics": metrics}},
@@ -363,7 +364,7 @@ def test_panda_controls_and_failed_release_stages(public_objects):
     group, = score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data, track="objects", engine="mujoco")["cohorts"]
     assert group["panda_grasps"] == {"reported_tasks": 1, "task_status_counts": {"task_failure": 1},
                                     "with_normal_measurements": 1, "acquisition_measured": 1, "acquired": 1,
-                                    "normal_failed_stage_counts": {"release": 1}}
+                                    "normal_failed_stage_counts": {"release": 1}, "pre_execution_failure_counts": {}}
     record = group["reports"]["objects-1"]["panda_grasp"]
     assert record["controls"]["normal"]["measurements"] == measured
     assert record["controls"]["no_close"]["measurements"]["grasp_acquired"] is False
@@ -378,6 +379,30 @@ def test_panda_controls_and_failed_release_stages(public_objects):
     assert group["public_object_track"]["categories"]["interaction"]["score_0_100"] == 0.
 
 
+@pytest.mark.parametrize(("status", "reason", "gate", "width"), [
+    ("task_failure", "object_wider_than_gripper: 0.240 m at the grasp point, opening 0.080 m",
+     "object_wider_than_gripper", .2397592747),
+    ("executor_inconclusive", "no valid robot path: IK unavailable at t=10.625: 1.44e-02 m",
+     "no_valid_robot_path", None),
+])
+def test_panda_pre_execution_reasons_use_exact_setup_without_imputing_contact(public_objects, status, reason, gate, width):
+    run, checkout, _, rigid, _ = public_objects
+    task = rigid["dynamic"]["tasks"]["results"][0]
+    task.update(status=status, reason=reason, settle={"settle_reached_still": True, "settle_s_used": 3.36})
+    if width is not None:
+        task["pinch_width_m"] = width
+    write(run / "objects-1/report.json", rigid)
+    group, = score_robosimready_suite(run, benchmark_checkout=checkout, track="objects", engine="mujoco")["cohorts"]
+    grasp = group["reports"]["objects-1"]["panda_grasp"]
+    expected = task["settle"].copy()
+    if width is not None:
+        expected["pinch_width_m"] = width
+    assert grasp["workcell_setup"] == expected
+    assert grasp["controls"] == {} and grasp["pre_execution_failure"] == gate
+    assert group["panda_grasps"]["pre_execution_failure_counts"] == {gate: 1}
+    assert group["panda_grasps"]["with_normal_measurements"] == 0
+
+
 @pytest.mark.parametrize(("unit", "raw", "scored"), [("mm", .05, .05), ("m", .05, .06), ("m", False, 0.)])
 def test_panda_control_rejects_inconsistent_recordings(public_objects, unit, raw, scored):
     run, checkout, _, rigid, _ = public_objects
@@ -386,4 +411,13 @@ def test_panda_control_rejects_inconsistent_recordings(public_objects, unit, raw
         {"measurement": "target_lift_m", "value": scored, "unit": unit, "status": "reported"}]}}}
     write(run / "objects-1/report.json", rigid)
     with pytest.raises(ValueError, match="Panda grasp"):
+        score_robosimready_suite(run, benchmark_checkout=checkout, track="objects", engine="mujoco")
+
+
+def test_panda_rejects_fractional_contact_step_count(public_objects):
+    run, checkout, _, rigid, _ = public_objects
+    task = rigid["dynamic"]["tasks"]["results"][0]
+    task["controls"] = {"normal": {"measurements": {"tool_contact_steps": .5}}}
+    write(run / "objects-1/report.json", rigid)
+    with pytest.raises(ValueError, match="tool_contact_steps"):
         score_robosimready_suite(run, benchmark_checkout=checkout, track="objects", engine="mujoco")
