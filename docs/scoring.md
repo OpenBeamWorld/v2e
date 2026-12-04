@@ -244,3 +244,17 @@ The native demonstration header includes its protocol and omits the submitted-fi
 ```
 
 The evaluator fingerprint is the canonical JSON hash of the mapping from repository-relative paths to the byte hashes of all 103 Python files under `src/robosimready` at release `7f2aa14`. Record that value from the evaluator used for the run. The importer checks it against the release, checks the report and protocol, and rehashes the complete submission. Keep a physically present empty directory for a verified empty submission. An evidence receipt identifies the evaluator and asset. Independent execution records establish which inputs the run used. Old protocols remain separate even when their replay verdicts agree. [Official implementation](https://github.com/RoboSimReady/code/tree/7f2aa14ccc7b4cc00722b3872acb6c705f3f307f/src/robosimready)
+
+## Measured foam stretching
+
+The `gauge-stretch` profile compares a simulated foam surface against the 28 motion-capture markers in one of GAUGE’s 40 physical stretching trials. It uses the measured upper fixture as an input. Its outputs describe marker motion and surface-area change under that prescribed motion. The dataset supplies motion at 30 Hz. Reaction force was not recorded in these trial files. [GAUGE experiment](https://arxiv.org/abs/2608.05948) · [Pinned measurements and task metadata](https://huggingface.co/datasets/InternRobotics/GAUGE-Dataset/tree/f95bb06e7d11142f88ffd3b6b56c7258deb8fff6)
+
+```sh
+openbeam-v2e score soft-01.json --profile gauge-stretch --benchmark-data /data/GAUGE-Dataset --out score.json
+```
+
+Pass a JSON receipt with schema `openbeam.gauge-stretch-replay/1`, a descriptive `backend`, `material` (`soft` or `hard`), an integer `trial` from 1 through 20, and the run’s `solver_warnings` dictionary. A successful run has an empty dictionary. Supply the SHA-256 digests of the GAUGE metadata, the individual trial and the adjacent mesh archive in `metadata_sha256`, `reference_file_sha256` and `data_sha256`. V2E independently identifies all 40 pinned public trial files. A comparison with a local fixture has a null `public_reference_revision`. The backend label comes from the producer.
+
+The mesh archive has the receipt’s basename and an `.npz` extension. It contains numeric arrays in metres, with a Z-up material frame. `rest` has shape (vertices, 3), `tets` contains four integer vertex indices per positively oriented tetrahedron and `xyz_m` has shape (frames, vertices, 3). `origin_m` is the published nominal bottom-face centre in lab coordinates. `frame_s` starts at zero and covers each observed frame. The specimen spans 50 × 50 × 200 mm. V2E checks the fixed lower face and measured upper-face motion to within one micrometre and checks every recorded tetrahedron for folding.
+
+V2E matches marker identities once using the first observation. Each match must fall within half the minimum nominal marker spacing. It follows those same material points with tetrahedral interpolation and reports displacement error in millimetres and fractional triangle-area-change error in percentage points. The two controls are a stationary specimen and a through-height affine displacement driven by the same fixture. GAUGE’s 24 published face rows contain 12 unique triangles, all on one side. The displacement metric uses all 28 markers. These measurements carry no RoboSimReady leaderboard weight.

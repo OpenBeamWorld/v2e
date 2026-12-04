@@ -415,7 +415,7 @@ def _score(ctx: AgentContext, args: Mapping[str, Any]) -> Mapping[str, Any]:
     for key in ("track", "engine"):
         if key in args:
             benchmark[key] = args[key]
-    if benchmark and profile not in ("robosimready", "robosimready-suite"):
+    if benchmark and profile not in ("robosimready", "robosimready-suite", "gauge-stretch"):
         raise ToolFailure("bad_arguments", f"{', '.join(benchmark)} requires the robosimready profile")
     try:
         result = steps.call_step("score", run_dir=run, run=run, scene=scene, scene_path=scene,

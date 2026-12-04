@@ -499,7 +499,7 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
               profile: str = "worlds", case_id: str | None = None, benchmark_checkout: str | Path | None = None,
               benchmark_data: str | Path | None = None, objects: str | Path | None = None,
               grasp_report: str | Path | None = None, track: str | None = None, engine: str | None = None) -> dict[str, Any]:
-    """Score worlds, a native tissue action directory, or a RoboSimReady object submission.
+    """Score worlds, native tissue actions, RoboSimReady submissions, or a GAUGE stretching replay.
 
     The default ``worlds`` profile uses a connector run, world package, or :class:`World`.
     Its ``reference`` defaults to the scene's world package. Each profile writes its exact
@@ -514,7 +514,9 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
     if profile == "robosimready-suite" and any(v is not None for k, v in benchmark_args.items()
                                                if k not in ("benchmark_checkout", "benchmark_data")):
         raise ValueError("robosimready-suite accepts benchmark_checkout, benchmark_data, track and engine")
-    if profile not in ("robosimready", "robosimready-suite") and any(value is not None for value in benchmark_args.values()):
+    if profile == "gauge-stretch" and any(v is not None for k,v in benchmark_args.items() if k != "benchmark_data"):
+        raise ValueError("gauge-stretch accepts benchmark_data and a recorded mesh receipt")
+    if profile not in ("robosimready", "robosimready-suite", "gauge-stretch") and any(value is not None for value in benchmark_args.values()):
         supplied = ", ".join(key for key, value in benchmark_args.items() if value is not None)
         raise ValueError(f"{supplied} requires the robosimready profile")
     if profile == "worlds":
@@ -525,7 +527,13 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         if not isinstance(run, (str, Path)):
             raise ValueError(f"{profile} needs a path to recorded evidence")
         path = Path(run)
-        if profile == "robosimready-suite":
+        if profile == "gauge-stretch":
+            if benchmark_data is None:
+                raise ValueError("gauge-stretch requires benchmark_data containing GAUGE foam stretching measurements")
+            from openbeam_v2e.score.gauge_stretch import score_gauge_stretch
+
+            report = score_gauge_stretch(path, Path(benchmark_data))
+        elif profile == "robosimready-suite":
             if benchmark_checkout is None:
                 raise ValueError("robosimready-suite requires benchmark_checkout")
             from openbeam_v2e.score.robosimready_suite import score_robosimready_suite
