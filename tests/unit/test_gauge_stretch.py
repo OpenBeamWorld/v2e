@@ -79,7 +79,8 @@ def test_agent_scores_the_same_fixture(recording,tmp_path):
     assert response["score"] == score_run(receipt,profile="gauge-stretch",benchmark_data=dataset)
 
 
-@pytest.mark.parametrize("problem",["bytes","clock","drive","fold","correspondence","warnings"])
+@pytest.mark.parametrize("problem",["bytes","clock","drive","fold","correspondence","warnings",
+                                    "volume_overflow","marker_overflow","complex_frames"])
 def test_rejects_unusable_evidence(recording,problem):
     receipt, dataset = recording
     info = json.loads(receipt.read_bytes())
@@ -89,12 +90,16 @@ def test_rejects_unusable_evidence(recording,problem):
     elif problem == "warnings":
         info["solver_warnings"] = {"BADQACC":1}
         error = "warning"
-    elif problem == "correspondence":
+    elif problem in ("correspondence", "marker_overflow"):
         path = dataset / "data/deformable/foam stretching/json/soft/1.json"
         ref = json.loads(path.read_bytes())
-        ref["foam"]["marker-01"]["x"][0] += 50
+        if problem == "correspondence":
+            ref["foam"]["marker-01"]["x"][0] += 50
+            error = "correspondence"
+        else:
+            ref["foam"]["marker-01"]["x"][-1] = 1e200
+            error = "nonfinite marker"
         info["reference_file_sha256"] = _write(path,ref)
-        error = "correspondence"
     else:
         payload = receipt.with_suffix(".npz")
         with np.load(payload) as z:
@@ -105,6 +110,18 @@ def test_rejects_unusable_evidence(recording,problem):
         elif problem == "fold":
             arrays["xyz_m"][-1,7,2] = -.1
             error = "folded"
+        elif problem == "volume_overflow":
+            # An interior element can overflow while the fixture and all 28 marker tracks stay finite.
+            extra = np.array([[0,0,.1],[.001,0,.1],[0,.001,.1],[0,0,.101]])
+            track = np.broadcast_to(extra, (3,4,3)).copy()
+            track[-1] = extra[0] + (extra - extra[0]) * 1e120
+            arrays["rest"] = np.vstack([arrays["rest"], extra])
+            arrays["xyz_m"] = np.concatenate([arrays["xyz_m"], track], axis=1)
+            arrays["tets"] = np.vstack([arrays["tets"], [8,9,10,11]])
+            error = "nonfinite predicted tetrahedron"
+        elif problem == "complex_frames":
+            arrays["xyz_m"] = arrays["xyz_m"].astype(complex)
+            error = "must be real"
         else:
             arrays["xyz_m"][-1,:,2] += .001
             error = "measured fixture"

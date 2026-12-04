@@ -62,13 +62,16 @@ def _area_change(positions, faces):
 
 
 def _errors(observed, predicted, faces):
-    delta = (predicted - predicted[0]) - (observed - observed[0])
-    distances = np.linalg.norm(delta, axis=2) * 1000
-    area_error = _area_change(predicted, faces) - _area_change(observed, faces)
-    return {"marker_displacement_rmse_mm": float(np.sqrt(np.mean(distances**2))),
-            "final_marker_displacement_rmse_mm": float(np.sqrt(np.mean(distances[-1]**2))),
-            "maximum_marker_displacement_error_mm": float(distances.max()),
-            "rms_triangle_area_change_error_percentage_points": float(100*np.sqrt(np.mean(area_error**2)))}
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        delta = (predicted - predicted[0]) - (observed - observed[0])
+        distances = np.linalg.norm(delta, axis=2) * 1000
+        area_error = _area_change(predicted, faces) - _area_change(observed, faces)
+        metrics = {"marker_displacement_rmse_mm": float(np.sqrt(np.mean(distances**2))),
+                   "final_marker_displacement_rmse_mm": float(np.sqrt(np.mean(distances[-1]**2))),
+                   "maximum_marker_displacement_error_mm": float(distances.max()),
+                   "rms_triangle_area_change_error_percentage_points": float(100*np.sqrt(np.mean(area_error**2)))}
+    _require(all(np.isfinite(value) for value in metrics.values()), "nonfinite marker or surface error")
+    return metrics
 
 
 def _score(receipt_path: Path, dataset: Path) -> dict:
@@ -87,6 +90,10 @@ def _score(receipt_path: Path, dataset: Path) -> dict:
     with np.load(io.BytesIO(raw), allow_pickle=False) as mesh:
         rest, tets, frames, origin, times = (mesh[k] for k in ("rest","tets","xyz_m","origin_m","frame_s"))
 
+    coordinates = (rest, frames, origin, times)
+    _require(all(a.dtype.kind in "iuf" for a in coordinates), "mesh coordinates and times must be real numbers")
+    rest, frames, origin, times = (a.astype(np.float64, copy=False) for a in coordinates)
+
     _require(reference["translation unit"] == "mm" and reference["FPS"] == 30, "expected millimetres at 30 Hz")
     base = _xyz(reference["base"]) / 1000
     n = len(base)
@@ -96,9 +103,13 @@ def _score(receipt_path: Path, dataset: Path) -> dict:
              and np.isfinite(frames).all() and np.isfinite(rest).all(), "invalid mesh position evidence")
     _require(tets.ndim == 2 and tets.shape[1] == 4 and tets.size and np.issubdtype(tets.dtype,np.integer)
              and tets.min() >= 0 and tets.max() < len(rest), "invalid tetrahedron indices")
-    initial_volumes = _volumes(rest, tets)
-    _require(np.all(initial_volumes > 0), "rest tetrahedra must have positive signed volumes")
-    min_ratio = float(np.min(_volumes(frames, tets) / initial_volumes))
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+        initial_volumes = _volumes(rest, tets)
+        _require(np.isfinite(initial_volumes).all() and np.all(initial_volumes > 0),
+                 "rest tetrahedra must have finite positive signed volumes")
+        volume_ratios = _volumes(frames, tets) / initial_volumes
+    _require(np.isfinite(volume_ratios).all(), "nonfinite predicted tetrahedron volume ratio")
+    min_ratio = float(np.min(volume_ratios))
     _require(min_ratio > 0, "predicted tetrahedron folded in a recorded state")
     _require(receipt.get("solver_warnings") == {}, "a successful solver-warning receipt is required")
 
