@@ -119,7 +119,7 @@ def fit_axial_solid(kind, observations, board_pitch_m):
     upper = np.r_[np.full(n, 30.0), np.full(2 * len(train), 100.0)]
     fitted = least_squares(
         training,
-        np.r_[initial, *xy],
+        np.concatenate([initial, *xy]),
         bounds=(lower, upper),
         loss="soft_l1",
         f_scale=2,
