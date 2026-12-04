@@ -306,6 +306,25 @@ Each NPZ contains `projection`, `mask`, `held_mask`, `frame_id` and `held_frame_
 The report gives the lowest observed cylinder surface in metres. Identifying a table, box or
 receptacle that supports that surface requires separate scene evidence.
 
+### Measuring a support surface from stereo edge fragments
+
+Use `python -m openbeam_v2e.reconstruct.support_polygon observations.json` when two
+fixed, calibrated cameras see the four sides of the same stationary support. Supply
+a JSON array containing one record per camera. Each record holds its `id`, metric
+`projection` (3×4), `frame_id`, `held_frame_id`, `edges_px` and `held_edges_px`.
+Each edge array contains four line segments, each expressed as two full-image
+`[u, v]` endpoints. Trace the sides in cyclic order, keeping the same start and
+direction across time in each view. Different cameras can start on different
+sides and use opposite directions. Short visible fragments can establish a
+corner hidden by a bowl or gripper.
+
+The result contains the four world-space corners, upward normal, stereo
+parallax, and per-frame fit errors. The measured face can be a trapezoid and
+can tilt. The support check requires a maximum three-pixel held projection
+error, an independent corner discrepancy of at most 8 mm, at least three
+degrees of parallax and a surface within 25 degrees of horizontal. The caller
+must also establish which object physically rests on the measured surface.
+
 ## Limits of v0
 
 - One camera at a fixed position. Pan, tilt, zoom and lens distortion are tracked; a camera
