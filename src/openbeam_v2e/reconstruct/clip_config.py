@@ -181,7 +181,10 @@ class ReconstructionConfig:
                 default_cal = "baseline.vanishing"
             else:
                 default_cal = "baseline.auto"
-        cfg.calibration_stage = StageConfig.parse("camera_calibration", cal.get("model"), default_cal) \
+        cal_spec = cal.get("model")
+        if isinstance(cal_spec, str) and "params" in cal:
+            cal_spec = {"model": cal_spec, "params": cal["params"]}
+        cfg.calibration_stage = StageConfig.parse("camera_calibration", cal_spec, default_cal) \
             if default_cal or cal.get("model") else None
         cfg.tracking = StageConfig.parse("camera_tracking", cam.get("tracking", "baseline"), "baseline.rotation_zoom")
         cfg.segmentation = StageConfig.parse("segmentation", raw.get("segmentation", "baseline"), "baseline.background")

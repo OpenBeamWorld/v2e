@@ -32,6 +32,7 @@ _ADAPT = "openbeam_v2e.perception.adapters"
 
 #: (kind, name) -> "module:Class" for the models that ship with the package.
 BUILTINS: dict[tuple[str, str], str] = {
+    ("camera_calibration", "opencv.checkerboard"): f"{_ADAPT}.checkerboard:CheckerboardCalibrator",
     ("camera_calibration", "baseline.points"): f"{_BASE}.calibration:PointCalibrator",
     ("camera_calibration", "baseline.vanishing"): f"{_BASE}.calibration:VanishingPointCalibrator",
     ("camera_calibration", "baseline.auto"): f"{_BASE}.calibration:AutoCalibrator",

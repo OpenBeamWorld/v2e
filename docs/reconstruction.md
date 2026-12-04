@@ -76,6 +76,12 @@ Calibration evidence, from most to least reliable:
   example surveyed marks, the corners of a parking bay, a checkerboard laid on the ground. Four
   points on the ground or six in general position; more is better. `free_distortion: true` also
   fits radial lens distortion (needs points spread to the image edges).
+- **Checkerboard** (`opencv.checkerboard`) locates the dark square centres in the reference frame.
+  Set `camera.calibration.model` to `opencv.checkerboard` and supply `{"columns": 10, "rows": 9, "square_m": 0.018}`
+  in `camera.calibration.params`, using the dimensions of your own board. Columns must be even and rows odd.
+  The board lies face up at `ground_z`, with its centre at the world origin in XY and +X pointing away from the
+  edge with dark corners at both ends. Include the full board extent and use an oblique view or supply camera intrinsics.
+  The estimator checks reprojection on reserved squares. Install the `checkerboard` extra for OpenCV.
 - **Line segments** (`baseline.vanishing`): segments `[x1, y1, x2, y2]` along two perpendicular
   ground directions (`lines_x`, `lines_y`: lane markings, kerbs, tiles) plus one scale fact:
   `camera_height_m` or `known_distance` (`{"a": [u, v], "b": [u, v], "m": 10.0}`, two ground pixels
