@@ -11,6 +11,8 @@ Install the `demo-workspace` extra and run:
 
 Use `--calibrate-materials` to fit the diffuse surface colors against disjoint
 pixel samples from both exterior videos.
+Use `--fit-colored-blocks` to fit the dimensions and pose of named chromatic
+cubes or blocks when both calibrated silhouettes and a passive gravity check agree.
 
 INPUT is a RoboSimReady demo input directory. BASELINE is a self-contained
 MuJoCo submission with an axis-aligned box geom named `support` and tabletop
@@ -376,7 +378,14 @@ def _build(inputs, baseline, output):
     return {"landmarks": len(points), "triangles": n, "table_texture_updated": texture is not None}
 
 
-def reconstruct(inputs: Path, baseline: Path, output: Path, *, calibrate_materials: bool = False) -> dict:
+def reconstruct(
+    inputs: Path,
+    baseline: Path,
+    output: Path,
+    *,
+    calibrate_materials: bool = False,
+    fit_colored_blocks: bool = False,
+) -> dict:
     """Write the completed, load-tested submission atomically to a new directory."""
     inputs, baseline, output = (Path(p).resolve() for p in (inputs, baseline, output))
     if output.exists():
@@ -394,6 +403,15 @@ def reconstruct(inputs: Path, baseline: Path, output: Path, *, calibrate_materia
             evidence["materials"] = calibrate(inputs, baseline, stereo, candidate)
         else:
             evidence = _build(inputs, baseline, candidate)
+        if fit_colored_blocks:
+            from .demo_solids import apply, detect
+
+            observations = detect(inputs, baseline)
+            fitted = Path(scratch) / "fitted"
+            disposition = apply(observations, candidate, fitted)
+            evidence["colored_blocks"] = {"observations": observations, "placement": disposition}
+            if disposition["status"] == "revised":
+                candidate = fitted
         candidate.rename(output)
     return evidence
 
@@ -403,9 +421,16 @@ if __name__ == "__main__":
     for arg in ("input", "baseline", "output"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--calibrate-materials", action="store_true")
+    parser.add_argument("--fit-colored-blocks", action="store_true")
     args = parser.parse_args()
     print(
         json.dumps(
-            reconstruct(args.input, args.baseline, args.output, calibrate_materials=args.calibrate_materials)
+            reconstruct(
+                args.input,
+                args.baseline,
+                args.output,
+                calibrate_materials=args.calibrate_materials,
+                fit_colored_blocks=args.fit_colored_blocks,
+            )
         )
     )
