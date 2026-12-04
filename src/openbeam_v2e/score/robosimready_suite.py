@@ -12,6 +12,7 @@ import re
 from openbeam_v2e.schema import jsonio
 from .robosimready_demos import public_demo_item, public_demo_score
 from .robosimready_files import submission_inventory
+from .robosimready_grasp import GRASP_TASK, grasp_summary, object_grasp
 from .robosimready_scenes import public_scene_measures, public_scene_score
 
 
@@ -297,6 +298,7 @@ def aggregate(rows, expected, track):
             "measurements": measurements, "static_geometry": geometry, "items_reporting_task_rows": task_items,
             "reported_task_rows": task_summary(counts) if task_items else None}
     if track == "objects":
+        result["panda_grasps"] = grasp_summary([row["panda_grasp"] for row in rows.values() if "panda_grasp" in row])
         probes = [row["deformation_probe"] for row in rows.values() if "deformation_probe" in row]
         verdicts = [probe["deformable"] for probe in probes if probe["deformable"] is not None]
         result["deformation_probes"] = {
@@ -384,7 +386,7 @@ def public_object_measures(report, row, reference):
         tasks = report["dynamic"].get("tasks", {})
         results = tasks.get("results", [])
         if results:
-            require(len(results) == 1 and results[0].get("task_id") == "object_3d_free_grasp_lift_release"
+            require(len(results) == 1 and results[0].get("task_id") == GRASP_TASK
                     and results[0].get("profile") == "panda" and results[0].get("kind") == "grasp_lift_release",
                     "expected the official Panda grasp-lift-release task for this object")
             status = results[0]["status"]
@@ -488,6 +490,10 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
             if "protocol" in report:
                 require(jsonio.canonical_sha256(report["protocol"]) == report["protocol_sha256"], "embedded protocol mismatch")
             result = demo_outcome(report) if t == "demos" else object_or_scene(report)
+            if t == "objects" and not report.get("evaluation_error"):
+                grasp = object_grasp(report)
+                if grasp is not None:
+                    result["panda_grasp"] = grasp
             if t == "objects" and report.get("material") == "deformable":
                 result["deformation_probe"] = deformable_probe(report)
             report_hash = hashlib.sha256(raw).hexdigest()

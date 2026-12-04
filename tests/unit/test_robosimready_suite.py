@@ -347,3 +347,43 @@ def test_material_fixed_population_distinguishes_probe_status(public_objects, ph
     assert group["public_object_track"]["categories"]["material"]["score_0_100"] == credit
     assert group["public_object_track"]["complete"]
     assert group["reports"]["objects-2"]["deformation_probe"]["deformable"] is physics.get("deformation", {}).get("deformable")
+
+def test_panda_controls_and_failed_release_stages(public_objects):
+    run, checkout, data, rigid, soft = public_objects
+    task = rigid["dynamic"]["tasks"]["results"][0]
+    task.update(status="task_failure", reason="failed release")
+    measured = {"grasp_acquired": True, "target_lift_m": .1, "final_gap_m": .00005,
+                "final_residual_force_N": .027, "bilateral_hold_fraction": 1.0}
+    metrics = [{"measurement": key, "value": measured[key], "required": True, "stage": "release",
+                "status": "fail", "unit": unit} for key, unit in (("final_gap_m", "m"), ("final_residual_force_N", "N"))]
+    task["controls"] = {"normal": {"measurements": measured, "score": {"control": "normal", "status": "fail", "metrics": metrics}},
+                        "no_close": {"measurements": {"grasp_acquired": False, "target_lift_m": 0.}}}
+    write(run / "objects-1/report.json", rigid)
+    write(run / "objects-2/report.json", soft)
+    group, = score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data, track="objects", engine="mujoco")["cohorts"]
+    assert group["panda_grasps"] == {"reported_tasks": 1, "task_status_counts": {"task_failure": 1},
+                                    "with_normal_measurements": 1, "acquisition_measured": 1, "acquired": 1,
+                                    "normal_failed_stage_counts": {"release": 1}}
+    record = group["reports"]["objects-1"]["panda_grasp"]
+    assert record["controls"]["normal"]["measurements"] == measured
+    assert record["controls"]["no_close"]["measurements"]["grasp_acquired"] is False
+    assert "no_contact" not in record["controls"]
+    assert group["public_object_track"]["categories"]["interaction"]["score_0_100"] == 0.
+    del task["controls"]
+    task.update(status="executor_inconclusive", reason="no valid robot path")
+    write(run / "objects-1/report.json", rigid)
+    group, = score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data, track="objects", engine="mujoco")["cohorts"]
+    assert group["panda_grasps"]["acquisition_measured"] == group["panda_grasps"]["with_normal_measurements"] == 0
+    assert group["reports"]["objects-1"]["panda_grasp"] == {"status": "executor_inconclusive", "reason": "no valid robot path", "controls": {}}
+    assert group["public_object_track"]["categories"]["interaction"]["score_0_100"] == 0.
+
+
+@pytest.mark.parametrize(("unit", "raw", "scored"), [("mm", .05, .05), ("m", .05, .06), ("m", False, 0.)])
+def test_panda_control_rejects_inconsistent_recordings(public_objects, unit, raw, scored):
+    run, checkout, _, rigid, _ = public_objects
+    task = rigid["dynamic"]["tasks"]["results"][0]
+    task["controls"] = {"normal": {"measurements": {"target_lift_m": raw}, "score": {"metrics": [
+        {"measurement": "target_lift_m", "value": scored, "unit": unit, "status": "reported"}]}}}
+    write(run / "objects-1/report.json", rigid)
+    with pytest.raises(ValueError, match="Panda grasp"):
+        score_robosimready_suite(run, benchmark_checkout=checkout, track="objects", engine="mujoco")
