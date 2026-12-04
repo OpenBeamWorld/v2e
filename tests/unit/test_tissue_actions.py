@@ -18,6 +18,39 @@ def sample(width, phase, loaded):
 
 
 class TissueActions(unittest.TestCase):
+    def test_each_jaw_clearance_stops_at_first_contact(self):
+        initial = {"nodes": {"f000": [0, 0, 0], "f100": [0, .20, 0],
+                             "f010": [-.06, 0, 0], "f001": [0, 0, .05]}}
+        pads = [{"a"}, {"b"}]
+
+        def observed(step, fixed, moving, height, phase="descend"):
+            return {"phase": phase, "state": {"physics_step": step},
+                    "body": {"pads": {"a": [fixed, 0, height], "b": [moving, 0, height]}}}
+
+        frames = [observed(100, -.08, .03, .08),  # above the specimen
+                  observed(200, -.061, .016, .04), observed(300, -.059, .014, .03),
+                  observed(400, -.05, .01, .03),  # first observed contact
+                  observed(500, -.03, .001, .03)]
+        labels = [{"released": free} for free in (True, True, True, True, False, True)]
+        # A tilted wrist can bring the fixed pad to specimen height while the other is above it.
+        frames[2]["body"]["pads"]["b"][2] = .07
+        measurement = suite.approach_clearance(initial, frames, labels, pads)
+        self.assertEqual(measurement["free_descent_samples"], 3)
+        self.assertEqual(measurement["height_overlap_samples_by_pad"], {"fixed": 2, "moving": 1})
+        self.assertEqual(measurement["last_free_sample"]["height_overlap"], {"fixed": True, "moving": False})
+        self.assertEqual(measurement["first_observed_contact"]["physics_step"], 400)
+        self.assertAlmostEqual(measurement["minimum_at_specimen_height_by_pad"]["fixed"]["clearance_m"], -.001)
+        self.assertAlmostEqual(measurement["minimum_at_specimen_height_by_pad"]["moving"]["clearance_m"], .016)
+        self.assertAlmostEqual(measurement["last_free_sample"]["clearance_m"]["moving"], .014)
+        # Pad names belong to the native triangles even when the moving jaw is on the other side.
+        mirrored = suite.approach_clearance(initial, frames, labels, list(reversed(pads)))
+        self.assertAlmostEqual(mirrored["minimum_at_specimen_height_by_pad"]["moving"]["clearance_m"], -.001)
+        labels[1]["released"] = False
+        unmeasured = suite.approach_clearance(initial, frames, labels, pads)
+        self.assertEqual(unmeasured["free_descent_samples"], 0)
+        self.assertIsNone(unmeasured["minimum_at_specimen_height_by_pad"]["fixed"])
+        self.assertIsNone(unmeasured["last_free_sample"])
+
     def setUp(self):
         self.spec = {"schema": "openbeam.tissue-actions/1", "assets": {
             "layered": {"material": "tissue.json", "damping_ratio": .25},

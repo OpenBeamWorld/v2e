@@ -47,6 +47,16 @@ the last recorded active tick. The log emits a checkpoint every 2,000 active tic
 V2E also reports the last world observation so that sleeping actors and the unlogged
 tail are visible. Earlier v1 captures retain their sampled action measurements.
 
+For a supported squeeze with fitted jaw clearance, `approach_clearance` measures
+each pad separately along the narrower settled material axis. V2E uses the pad
+vertices named in the robot package and the recorded arm–specimen contact.
+At the last contact-free descent sample it reports both signed horizontal clearances
+and whether each pad overlaps the specimen in height. A negative distance means the
+pad projects past the original face. The separate minimum for each pad uses only
+samples where that pad overlaps the specimen in height before first observed contact.
+A pad that never reaches specimen height has a null minimum. Action thresholds remain
+the same.
+
 The RoboSimReady benchmark checkout supplies `data/benchmark/CHECKSUMS.json` for verifying
 reference data. `--benchmark-data` names the directory containing `benchmark/objects/` and
 defaults to `data/` in the checkout. The `v2e.robosimready-deformable/1` report measures reference dimensions and, where

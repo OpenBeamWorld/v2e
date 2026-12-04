@@ -302,6 +302,8 @@ def grasp_result(raw, case, asset, archive, *, readiness_grip=None):
         stability.append("volume_integrity")
     report = {"samples": trace, "initial_object": initial}
     item = {"volumes": volumes, "trajectory_orientation": orientation}
+    if not pickup and raw.get("squeeze_clearance") is not None:
+        item["approach_clearance"] = approach_clearance(initial, samples, labels, pads)
     if pickup:
         ref = [r["label"] for r in trace if r["phase"] == "hold"][-1]
         hold = [r["label"] for r in trace if r["phase"] == "lift_hold"]
@@ -476,6 +478,67 @@ def grasp_volumes(shape, rest, initial, samples):
                 first_fold = worst.copy()
     return endpoints, {"observations": len(samples) + 1, "nonpositive_observations": folded,
                        "first_nonpositive": first_fold, "minimum": worst}
+
+
+def approach_clearance(initial, samples, labels, pad_groups):
+    """Measure signed horizontal space on each jaw before the first observed arm/specimen contact.
+
+    Record each pad's vertical overlap separately. Reference planes stay fixed at the
+    settled specimen so subsequent displacement cannot improve the measured approach.
+    """
+    settled = initial["nodes"]
+    reference = np.asarray(list(settled.values()), dtype=float)
+    axes = []
+    for name in ("f100", "f010"):
+        if name in settled and "f000" in settled:
+            edge = np.subtract(settled[name], settled["f000"])[:2]
+            length = np.linalg.norm(edge)
+            if length >= 1e-6:
+                axes.append(edge / length)
+    if not axes:
+        return None
+    axis = min(axes, key=lambda v: np.ptp(reference[:, :2] @ v))
+    projection = reference[:, :2] @ axis
+    low, high = float(projection.min()), float(projection.max())
+    bottom, top = reference[:, 2].min(), reference[:, 2].max()
+    groups = [sorted(group) for group in pad_groups]
+    names = ("fixed", "moving")
+    minimum = {name: None for name in names}
+    last_free = None
+    free_descent_samples = 0
+    overlap_counts = dict.fromkeys(names, 0)
+    first_touch = {"phase": "settled", "sample_index": None} if not labels[0]["released"] else None
+    for index, sample in enumerate(samples):
+        phase = sample["phase"]
+        if first_touch is not None or phase not in ("hover", "descend"):
+            break
+        step = sample["state"]["physics_step"]
+        if not labels[index + 1]["released"]:
+            first_touch = {"phase": phase, "sample_index": index, "physics_step": step}
+            break
+        if phase != "descend":
+            continue
+        points = sample["body"]["pads"]
+        patches = [np.asarray([points[n] for n in group]) for group in groups]
+        overlaps = {name: bool(p[:, 2].min() <= top and p[:, 2].max() >= bottom)
+                    for name, p in zip(names, patches)}
+        extents = [p[:, :2] @ axis for p in patches]
+        left = int(extents[1].mean() < extents[0].mean())
+        clearances = {names[left]: float(low - extents[left].max()),
+                      names[1 - left]: float(extents[1 - left].min() - high)}
+        free_descent_samples += 1
+        last_free = {"sample_index": index, "physics_step": step, "clearance_m": clearances,
+                     "height_overlap": overlaps}
+        for name, distance in clearances.items():
+            if not overlaps[name]:
+                continue
+            overlap_counts[name] += 1
+            if minimum[name] is None or distance < minimum[name]["clearance_m"]:
+                minimum[name] = {"sample_index": index, "physics_step": step, "clearance_m": distance}
+    return {"settled_axis_xy": axis.tolist(), "settled_span_m": high - low,
+            "free_descent_samples": free_descent_samples, "height_overlap_samples_by_pad": overlap_counts,
+            "minimum_at_specimen_height_by_pad": minimum, "last_free_sample": last_free,
+            "first_observed_contact": first_touch}
 
 
 def marker_response(report, markers):
