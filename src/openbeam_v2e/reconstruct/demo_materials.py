@@ -6,13 +6,13 @@ import json
 import shutil
 from xml.etree import ElementTree as ET
 
-import cv2
-import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 
 def photos(inputs):
+    import cv2
+
     cameras = json.loads((inputs / "cameras.json").read_bytes())
     timestamps = json.loads((inputs / "timestamps.json").read_bytes())
     left = max(timestamps[k][0] for k in ("ext1", "ext2"))
@@ -60,6 +60,8 @@ def photos(inputs):
 
 
 def render(scene, views):
+    import mujoco
+
     spec = mujoco.MjSpec.from_file(str(scene))
     for obs in views.values():
         spec.worldbody.add_camera(**obs["camera"])
@@ -81,6 +83,8 @@ def render(scene, views):
 
 def surface_samples(model, pictures, views, body, split):
     """Sample eroded object silhouettes and split independent eight-pixel patches in both views."""
+    import cv2
+
     body_id = model.body(body).id
     ids = np.flatnonzero(model.geom_bodyid == body_id)
     result = []
@@ -141,6 +145,9 @@ def save_scene(scene, file):
 
 def calibrate(inputs, original, reconstruction, output):
     """Write the candidate workspace to a fresh staging directory with checked albedo estimates."""
+    import cv2
+    import mujoco
+
     cv2.setNumThreads(1)
     shutil.copytree(reconstruction, output)
     textures = [cv2.imread(str(p / "assets/table.png")) for p in (original, reconstruction)]

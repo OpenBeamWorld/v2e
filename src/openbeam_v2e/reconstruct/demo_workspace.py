@@ -13,6 +13,9 @@ Use `--calibrate-materials` to fit the diffuse surface colors against disjoint
 pixel samples from both exterior videos.
 Use `--fit-colored-blocks` to fit the dimensions and pose of named chromatic
 cubes or blocks when both calibrated silhouettes and a passive gravity check agree.
+Use `--measure-pickup-motion` to report surface features that start at rest
+and rise together in both camera views. The calibrated patch location is
+returned as diagnostic evidence.
 
 INPUT is a RoboSimReady demo input directory. BASELINE is a self-contained
 MuJoCo submission with an axis-aligned box geom named `support` and tabletop
@@ -27,13 +30,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-import cv2
-import mujoco
 import numpy as np
 from scipy.spatial import Delaunay, QhullError, cKDTree
 
 
 def read_views(folder):
+    import cv2
+
     calibration = json.loads((folder / "cameras.json").read_bytes())
     timestamps = json.loads((folder / "timestamps.json").read_bytes())
     for name in ("ext1", "ext2"):
@@ -85,6 +88,8 @@ def project(points, projection):
 
 
 def sample(image, uv):
+    import cv2
+
     shape = uv.shape[:-1]
     # remap uses signed 16-bit indexing for dimensions; use tiles for a long query.
     blocks = np.array_split(uv.reshape(-1, 2).astype("float32"), max(1, (uv.size // 2 + 7999) // 8000))
@@ -94,6 +99,8 @@ def sample(image, uv):
 
 
 def landmarks(views):
+    import cv2
+
     detector = cv2.AffineFeature_create(cv2.SIFT_create(nfeatures=1300, contrastThreshold=0.02), 3)
     features = [
         detector.detectAndCompute(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), stable * 255)
@@ -214,6 +221,8 @@ def observed_faces(points, table_z, bounds):
 
 
 def surface_mesh(views, points, table_z, bounds, output):
+    import cv2
+
     vertices, uvs, triangles = [], [], []
     atlas_tiles = []
     grid = np.stack(np.meshgrid(np.linspace(0, 1, 12), np.linspace(0, 1, 12)), axis=-1)
@@ -280,6 +289,8 @@ def surface_mesh(views, points, table_z, bounds, output):
 
 
 def table_image(views, z, bounds):
+    import cv2
+
     dimensions = np.maximum(8, np.minimum(550, np.ceil((bounds[1] - bounds[0]) / 0.003).astype(int)))
     x, y = np.meshgrid(
         np.linspace(*bounds[:, 0], dimensions[0]), np.linspace(*bounds[::-1, 1], dimensions[1])
@@ -303,6 +314,9 @@ def table_image(views, z, bounds):
 
 
 def _build(inputs, baseline, output):
+    import cv2
+    import mujoco
+
     cv2.setNumThreads(1)
     # FLANN builds randomized search trees. Reset to OpenCV's fresh-process
     # seed so repeated library calls reproduce the standalone CLI.
@@ -385,6 +399,7 @@ def reconstruct(
     *,
     calibrate_materials: bool = False,
     fit_colored_blocks: bool = False,
+    measure_pickup_motion: bool = False,
 ) -> dict:
     """Write the completed, load-tested submission atomically to a new directory."""
     inputs, baseline, output = (Path(p).resolve() for p in (inputs, baseline, output))
@@ -412,6 +427,10 @@ def reconstruct(
             evidence["colored_blocks"] = {"observations": observations, "placement": disposition}
             if disposition["status"] == "revised":
                 candidate = fitted
+        if measure_pickup_motion:
+            from .demo_motion import estimate
+
+            evidence["pickup_motion"] = estimate(inputs, baseline)
         candidate.rename(output)
     return evidence
 
@@ -422,6 +441,7 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=Path)
     parser.add_argument("--calibrate-materials", action="store_true")
     parser.add_argument("--fit-colored-blocks", action="store_true")
+    parser.add_argument("--measure-pickup-motion", action="store_true")
     args = parser.parse_args()
     print(
         json.dumps(
@@ -431,6 +451,7 @@ if __name__ == "__main__":
                 args.output,
                 calibrate_materials=args.calibrate_materials,
                 fit_colored_blocks=args.fit_colored_blocks,
+                measure_pickup_motion=args.measure_pickup_motion,
             )
         )
     )

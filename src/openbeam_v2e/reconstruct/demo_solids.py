@@ -10,8 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-import cv2
-import mujoco
 import numpy as np
 from scipy.optimize import least_squares
 
@@ -29,6 +27,8 @@ DIRS = np.column_stack((np.cos(ANGLES), np.sin(ANGLES)))
 
 
 def camera_frames(folder):
+    import cv2
+
     calib = json.loads((folder / "cameras.json").read_bytes())
     stamps = json.loads((folder / "timestamps.json").read_bytes())
     begin = max(stamps[n][0] for n in ("ext1", "ext2"))
@@ -59,6 +59,8 @@ def camera_frames(folder):
 
 
 def color_mask(im, color):
+    import cv2
+
     hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
     low, high = HUES[color]
     hue = (hsv[:, :, 0] >= low) & (hsv[:, :, 0] <= high)
@@ -76,6 +78,8 @@ def project(x, p):
 
 
 def pixel_candidates(frames, p, prior, color, moved):
+    import cv2
+
     initial = color_mask(frames[0], color)
     final = color_mask(frames[-1], color) | color_mask(frames[-2], color)
     val = color_mask(frames[1], color)
@@ -124,6 +128,8 @@ def corners(params, cube):
 
 
 def fit(views, prior, color, cube, moved):
+    import cv2
+
     pools = [pixel_candidates(f, p, prior, color, moved) for f, p in views]
     best = None
     projections = [v[1] for v in views]
@@ -187,6 +193,8 @@ def fit(views, prior, color, cube, moved):
 
 
 def registration_residual(views, prior, color, moved):
+    import cv2
+
     pools = [pixel_candidates(f, p, prior, color, moved) for f, p in views]
     candidates = []
     projections = [p for _, p in views]
@@ -207,6 +215,8 @@ def registration_residual(views, prior, color, moved):
 
 def detect(folder, baseline):
     """Estimate geometry for explicitly named, colored box-shaped objects in the two input views."""
+    import cv2
+
     cv2.setNumThreads(1)
     scene = ET.parse(baseline / "scene.xml")
     objects = json.loads((baseline / "objects.json").read_bytes())["objects"]
@@ -255,6 +265,8 @@ def detect(folder, baseline):
 
 def apply(observations, baseline, output):
     """Stage a collision shape update only when its measured height is physically supported."""
+    import mujoco
+
     valid = {k: v for k, v in observations.items() if v is not None}
     if not valid:
         return {"status": "insufficient_silhouette"}
