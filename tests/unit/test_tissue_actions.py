@@ -45,6 +45,10 @@ class TissueActions(unittest.TestCase):
         # Pad names belong to the native triangles even when the moving jaw is on the other side.
         mirrored = suite.approach_clearance(initial, frames, labels, list(reversed(pads)))
         self.assertAlmostEqual(mirrored["minimum_at_specimen_height_by_pad"]["moving"]["clearance_m"], -.001)
+        frames[3]["phase"] = "close"
+        after_descent = suite.approach_clearance(initial, frames, labels, pads)
+        self.assertEqual(after_descent["first_observed_contact"]["phase"], "close")
+        self.assertEqual(after_descent["last_free_sample"], measurement["last_free_sample"])
         labels[1]["released"] = False
         unmeasured = suite.approach_clearance(initial, frames, labels, pads)
         self.assertEqual(unmeasured["free_descent_samples"], 0)

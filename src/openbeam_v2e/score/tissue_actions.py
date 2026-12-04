@@ -510,7 +510,7 @@ def approach_clearance(initial, samples, labels, pad_groups):
     first_touch = {"phase": "settled", "sample_index": None} if not labels[0]["released"] else None
     for index, sample in enumerate(samples):
         phase = sample["phase"]
-        if first_touch is not None or phase not in ("hover", "descend"):
+        if first_touch is not None:
             break
         step = sample["state"]["physics_step"]
         if not labels[index + 1]["released"]:
