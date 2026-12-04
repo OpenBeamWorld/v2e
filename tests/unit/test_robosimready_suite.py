@@ -235,6 +235,36 @@ def test_public_object_track_weights_and_cli_opt_in(public_objects, tmp_path):
     assert "public_object_track" not in regular["cohorts"][0]
 
 
+def test_verify_present_object_assets_and_empty_submission(public_objects):
+    run, checkout, data, rigid, soft = public_objects
+    item = run / "objects-1"
+    assets = item / "submission"
+    assets.mkdir(parents=True)
+    (assets / "scene.xml").write_bytes(b"fixture MJCF")
+    # This file belongs to the generated asset and has no benchmark fields.
+    write(assets / "report.json", {"origin": "generator"})
+    rigid["submission_files"]["report.json"] = hashlib.sha256((assets / "report.json").read_bytes()).hexdigest()
+    write(item / "report.json", rigid)
+    write(run / "objects-2/report.json", soft)
+    (run / "objects-2/submission").mkdir()
+
+    def score():
+        return score_robosimready_suite(run, benchmark_checkout=checkout, benchmark_data=data,
+                                        track="objects", engine="mujoco")["cohorts"][0]
+
+    cohort = score()
+    assert len(cohort["reports"]) == 2
+    for row in cohort["reports"].values():
+        assert row["public_object_evidence"]["submission_bytes_verified"]
+    (assets / "scene.xml").write_bytes(b"revised asset")
+    with pytest.raises(ValueError, match="submitted asset files differ"):
+        score()
+    (assets / "scene.xml").write_bytes(b"fixture MJCF")
+    (assets / "report.json").unlink()
+    with pytest.raises(ValueError, match="submitted asset files differ"):
+        score()
+
+
 @pytest.mark.parametrize("failure", ("missing_report", "missing_shape", "skipped_grasp", "evaluator_error", "missing_probe",
                                      "wrong_source", "missing_source", "unreported_files", "missing_entrypoint"))
 def test_incomplete_object_evidence_never_yields_a_track_score(public_objects, failure):

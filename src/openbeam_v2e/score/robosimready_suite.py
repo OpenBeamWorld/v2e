@@ -11,6 +11,7 @@ import re
 
 from openbeam_v2e.schema import jsonio
 from .robosimready_demos import public_demo_item, public_demo_score
+from .robosimready_files import submission_inventory
 from .robosimready_scenes import public_scene_measures, public_scene_score
 
 
@@ -317,10 +318,14 @@ def reported_file_hashes(report, key):
     return jsonio.canonical_sha256(files)
 
 
-def report_identity(report):
+def report_identity(report, report_dir):
     code = reported_file_hashes(report, "evaluator_code_sha256")
     submission = reported_file_hashes(report, "submission_files")
     files = report.get("submission_files") or {}
+    actual = submission_inventory(report_dir)
+    verified = actual is not None and submission is not None
+    if verified:
+        require(actual == files, "submitted asset files differ from the evaluator report")
     entrypoint = "scene.xml" if report["engine"] == "mujoco" else "scene.usda"
     error = report.get("error")
     issues = report.get("admission_issues")
@@ -338,7 +343,7 @@ def report_identity(report):
     return {"evaluator_file_map_sha256": code, "evaluator_files": len(report.get("evaluator_code_sha256") or {}),
             "evaluator_matches_release": code == PUBLIC_OBJECT_EVALUATOR_SHA256,
             "reported_submission_map_sha256": submission, "reported_submission_files": len(files) if submission else None,
-            "reported_entrypoint_sha256": files.get(entrypoint), "submission_status": status, "submission_bytes_verified": False}
+            "reported_entrypoint_sha256": files.get(entrypoint), "submission_status": status, "submission_bytes_verified": verified}
 
 
 def public_object_measures(report, row, reference):
@@ -459,9 +464,9 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
     rows = {key: {} for key in groups}
     for path in sorted(root.rglob("report.json")):
         require(path.resolve().is_relative_to(root), "official report path escapes supplied directory")
-        # A demo receipt keeps the submitted files beside the evaluator report.
-        # Assets may themselves contain files named report.json.
-        if any(p.name == "submission" and (root / p.parent / "demo-evidence.json").is_file()
+        # The asset may itself include files named report.json.
+        if any(p.name == "submission" and ((root / p.parent / "report.json").is_file()
+                                           or (root / p.parent / "demo-evidence.json").is_file())
                for p in path.relative_to(root).parents):
             continue
         try:
@@ -487,10 +492,10 @@ def score_robosimready_suite(run, *, benchmark_checkout, track=None, engine=None
                 result["deformation_probe"] = deformable_probe(report)
             report_hash = hashlib.sha256(raw).hexdigest()
             if "references" in group:
-                result["public_object_evidence"] = report_identity(report)
+                result["public_object_evidence"] = report_identity(report, path.parent)
                 result["public_object_measures"] = public_object_measures(report, result, group["references"][item])
             if "room_protocols" in group:
-                result["public_scene_evidence"] = report_identity(report)
+                result["public_scene_evidence"] = report_identity(report, path.parent)
                 result["public_scene_measures"] = public_scene_measures(
                     report, result, group["room_protocols"][item], group["type_references"][item])
             if group.get("public_demos"):

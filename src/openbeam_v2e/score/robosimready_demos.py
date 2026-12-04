@@ -8,28 +8,13 @@ import math
 from pathlib import Path
 
 from openbeam_v2e.schema import jsonio
+from .robosimready_files import submission_inventory
 
 
 COMPONENTS = ("held_out_wrist", "given_scene", "moved_region", "target_region")
 MEASURES = (*COMPONENTS, "interaction")
 # Canonical {repository-relative Python source path: SHA-256 of its Git bytes}, 103 files at 7f2aa14.
 PUBLIC_DEMO_SOURCE_SHA256 = "2b5cca58e0886122c925b869f413a74068f6e8429b6d969ed48dc89305e644d4"
-
-
-def _submission_inventory(directory):
-    files = {}
-    for path in sorted(directory.rglob("*")):
-        if path.is_symlink() or not path.resolve().is_relative_to(directory):
-            raise ValueError("demo submission contains a symbolic link or escaping path")
-        if path.is_file():
-            with path.open("rb") as stream:
-                digest = hashlib.sha256()
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-                files[path.relative_to(directory).as_posix()] = digest.hexdigest()
-        elif not path.is_dir():
-            raise ValueError("demo submission contains a non-regular file")
-    return files
 
 
 def _evidence(report, report_path, report_sha256):
@@ -55,13 +40,10 @@ def _evidence(report, report_path, report_sha256):
         if entry.get(key) != value:
             evidence["status"] = "mismatched_" + key
             return evidence
-    directory = parent / "submission"
-    if directory.is_symlink() or not directory.resolve().is_relative_to(parent):
-        raise ValueError("demo submission escapes the report directory")
-    if not directory.is_dir():
+    files = submission_inventory(parent)
+    if files is None:
         evidence["status"] = "missing_submission_directory"
         return evidence
-    files = _submission_inventory(directory)
     digest = jsonio.canonical_sha256(files)
     evidence.update(submission_map_sha256=digest, submission_files=len(files),
                     evaluator_source_sha256=PUBLIC_DEMO_SOURCE_SHA256)
