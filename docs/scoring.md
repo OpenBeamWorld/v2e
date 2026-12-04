@@ -34,6 +34,17 @@ openbeam-v2e score submissions/pink_sponge.zip --profile robosimready \
     --benchmark-data extracted-data --out scores/sponge.json
 ```
 
+Native tissue captures with a signed-volume material use `openbeam.tissue-action-run/2`.
+V2E verifies the raw action and game log digests, the spawned actor identity and the
+material topology. The `native_volume` result gives the first recorded nonpositive
+tetrahedron and active solver tick, minimum signed volume ratio, peak internal force
+in newtons, and the number of elements disabled after fracture. A crossing can fail a
+trial even when every 20 Hz observation is positive. A refused force law or missing
+witness leaves the material response unmeasured. Cumulative measurements extend through
+the last recorded active tick. The log emits a checkpoint every 2,000 active ticks.
+V2E also reports the last world observation so that sleeping actors and the unlogged
+tail are visible. Earlier v1 captures retain their sampled action measurements.
+
 The RoboSimReady benchmark checkout supplies `data/benchmark/CHECKSUMS.json` for verifying
 reference data. `--benchmark-data` names the directory containing `benchmark/objects/` and
 defaults to `data/` in the checkout. The `v2e.robosimready-deformable/1` report measures reference dimensions and, where

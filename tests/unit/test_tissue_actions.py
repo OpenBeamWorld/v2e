@@ -99,7 +99,7 @@ class TissueActions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 suite.volume_integrity(shape, source, measured)
 
-    def capture_grasp(self):
+    def capture_grasp(self, *, signed_volume=False):
         """An analytic uniformly compressed cube assembled entirely inside the offline test."""
         asset = self.root / "assets/layered"
         case = self.root / "cases/layered-squeeze"
@@ -117,7 +117,11 @@ class TissueActions(unittest.TestCase):
             z.writestr("vehicles/so101_foam/so101_foam.jbeam",json.dumps({"so101_foam":part}))
             z.writestr("vehicles/so101/so101.jbeam",json.dumps({"so101":{
                 "triangles":[["id1:","id2:","id3:"], *sides.values()]}}))
-            z.writestr("vehicles/so101_foam/tissue_material.json",json.dumps({"shape_xyz":[1,1,1]}))
+            material = {"shape_xyz":[1,1,1]}
+            if signed_volume:
+                material["signed_volume_guard"] = True
+                z.writestr("vehicles/so101_foam/lua/tissue_volume.lua", "return {}")
+            z.writestr("vehicles/so101_foam/tissue_material.json",json.dumps(material))
             z.writestr("vehicles/so101_foam/tissue_parameters.json",json.dumps({"damping_ratio":.25,"failure_strain":None}))
         digest = suite.digest(asset / "asset.zip")
         hosts = {"executable_sha256":"a"*64,"terrain_sha256":"b"*64}
@@ -147,6 +151,49 @@ class TissueActions(unittest.TestCase):
         path = case / "grasp-report.json"
         path.write_text(json.dumps(raw))
         return raw, path
+
+    def test_signed_volume_crossing_between_recorded_poses_is_a_physical_rejection(self):
+        _, path = self.capture_grasp(signed_volume=True)
+        plan_file = self.root / "plan.json"
+        plan = json.loads(plan_file.read_bytes())
+        plan["schema"] = "openbeam.tissue-action-run/2"
+        profile = path.parent / "home/My Games/Rigs of Rods/logs/RoR.log"
+        profile.parent.mkdir(parents=True)
+        prefix = "[RoR|BeamNG|VehicleLua] actor='so101_foam.jbeam' I openbeam_tissue_volume: tissueVolume "
+        def event(reason,tick,minimum,refused=0):
+            return (prefix + f"reason={reason} tets=6 nodes=8 steps={tick} loaded=0 brokenTets=0 "
+                    f"minJ={minimum} maxCriterion=0 maxInternalN=0 refused={refused}\n")
+        def measure(events, actor=1):
+            start = f"[RoR|Diag] actor_created instance_id={actor} origin=UNKNOWN vehicle='so101_foam.jbeam' config='' physics_step=0\n"
+            profile.write_text(start+events, encoding="utf8")
+            plan["native_volume_logs"] = {"layered-squeeze":{"raw_sha256":suite.digest(path),"log_sha256":suite.digest(profile)}}
+            plan_file.write_text(json.dumps(plan))
+            return suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]
+        initial = event("bound",0,1)
+        positive = initial + "".join(event("native-ticks",i,.4) for i in range(2000,28001,2000))
+        negative = initial+event("first-nonpositive-f000-f100-f110-f111",325,-.01)
+        negative += "".join(event("native-ticks",i,-.01) for i in range(2000,28001,2000))
+        self.assertEqual(measure(positive)["status"],"passed")
+        case = measure(negative)
+        self.assertEqual(case["status"],"failed")
+        self.assertEqual(case["trajectory_orientation"]["nonpositive_observations"],0)
+        self.assertEqual(case["native_volume"]["first_nonpositive"]["active_tick"],325)
+        self.assertIn("native_volume_inversion",case["native"]["reasons"])
+        refusal = measure(initial+event("supplemental-tangent-exceeds-budget",49,1,1))
+        self.assertEqual(refusal["status"],"unmeasured")
+        self.assertEqual(refusal["native_volume"]["refusal"]["active_tick"],49)
+        incomplete = measure(initial+event("native-ticks",2000,.4))
+        self.assertEqual(incomplete["status"],"unmeasured")
+        self.assertTrue(incomplete["native_volume"]["unresolved_checkpoint_gap"])
+        for events, actor in [(positive,3),(initial+event("native-ticks",4000,.4),1),
+                              (initial+event("native-ticks",2000,-.4),1)]:
+            with self.subTest(events=events[-80:],actor=actor):
+                self.assertEqual(measure(events,actor)["status"],"unmeasured")
+        measure(positive)
+        profile.write_text(profile.read_text()+"altered")
+        self.assertEqual(suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]["status"],"unmeasured")
+        profile.unlink()
+        self.assertEqual(suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]["status"],"unmeasured")
 
     def test_standalone_action_replay_ignores_fabricated_summaries_and_checks_telemetry(self):
         raw, path = self.capture_grasp()

@@ -14,6 +14,7 @@ from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 from .native_material import read_material
+from .native_volume import read_volume_witness
 
 
 TAIL_SAMPLES = 10
@@ -626,6 +627,51 @@ def score_readiness(run):
             "map_sha256": receipt["map_sha256"], "marker_response": "unmeasured", "attempts": scored, "repair": repair}
 
 
+def apply_volume_witness(run, case, plan, asset, material, archive, raw, result):
+    """In a v2 capture, judge the signed material against the live solver's own events."""
+    receipt = plan.get("native_volume_logs", {}).get(case["id"])
+    if not material.get("signed_volume_guard", False):
+        check(receipt is None, "unexpected volume evidence for a material without the guard")
+        return
+    check(material["signed_volume_guard"] is True, "invalid signed-volume material flag")
+    module = f"vehicles/{asset['body']}/lua/tissue_volume.lua"
+    with ZipFile(archive) as z:
+        check(z.namelist().count(module) == 1 and z.getinfo(module).file_size > 0,
+              "missing or ambiguous native signed-volume module")
+    check(isinstance(receipt, dict) and receipt.get("raw_sha256") == result["raw_sha256"],
+          "missing native volume receipt or action evidence digest mismatch")
+    drop = case["action"] == "drop"
+    log = bounded(run, "cases", case["id"], *(("native",) if drop else ()),
+                  "home", "My Games", "Rigs of Rods", "logs", "RoR.log")
+    keys, indices, _ = _volume_mesh(material["shape_xyz"], asset["nodes"])
+    tetrahedra = {tuple(keys[i] for i in tet) for tet in indices}
+    actor = raw["actor_id"] if drop else raw["initial_object"]["contact"]["object_actor"]
+    last = raw["samples"][-1] if drop else raw["samples"][-1]["state"]
+    witness = read_volume_witness(log, receipt.get("log_sha256"), asset["body"], actor,
+                                  asset["nodes"], tetrahedra, last["physics_steps"])
+    breaks = (result["native"]["drop_measurements"]["final_broken_beams"] if drop
+              else result["native"]["metrics"]["object_broken_beams"])
+    check(not witness["deactivated_tetrahedra"] or breaks > 0,
+          "native material deactivation without an observed beam fracture")
+    result["native_volume"] = witness
+    if witness["refusal"] is not None or witness["first_nonpositive"] is not None or witness["unresolved_checkpoint_gap"]:
+        # A known fold is a physical rejection. A refused force law leaves
+        # the requested material response unmeasured.
+        folded = witness["first_nonpositive"] is not None
+        state = "failed" if folded or result["stable"] == "failed" else "unmeasured"
+        result["stable"] = state
+        if result["status"] != "failed":
+            result["status"] = state
+        native = result["native"]
+        native["gates"]["stability"] = state
+        reason = "native_volume_inversion" if folded else "native_volume_refused"
+        if not folded and witness["refusal"] is None:
+            reason = "native_volume_checkpoint_unavailable"
+        native["contact_reasons" if drop else "reasons"].append(reason)
+        if drop:
+            native["gates"]["drop_and_settle"] = state
+
+
 def score_tissue_actions(run: Path) -> dict:
     """Score the selected cases in a native action capture using raw immutable asset and observation data."""
     run = Path(run).resolve()
@@ -635,7 +681,8 @@ def score_tissue_actions(run: Path) -> dict:
         check(not plan_path.exists(), "ambiguous bundle has both a suite plan and a readiness receipt")
         return score_readiness(run)
     plan = read_json(plan_path)
-    check(plan["schema"] == "openbeam.tissue-action-run/1", "expected native tissue action run plan")
+    check(plan["schema"] in ("openbeam.tissue-action-run/1", "openbeam.tissue-action-run/2"),
+          "expected native tissue action run plan")
     validate(plan["suite"])
     selected = plan["selected"]
     all_ids = {c["id"] for c in plan["suite"]["cases"]}
@@ -660,6 +707,8 @@ def score_tissue_actions(run: Path) -> dict:
             if "material" in spec:
                 with ZipFile(archive) as z:
                     parameters = member(z, "vehicles/so101_foam/tissue_parameters.json")
+                    if plan["schema"] == "openbeam.tissue-action-run/2":
+                        material = member(z, "vehicles/so101_foam/tissue_material.json")
                 check(parameters["damping_ratio"] == spec.get("damping_ratio", .25)
                       and parameters["failure_strain"] == spec.get("failure_strain"), "asset material settings differ from plan")
             drop = case["action"] == "drop"
@@ -669,6 +718,8 @@ def score_tissue_actions(run: Path) -> dict:
                   "native actor package, host or terrain differs from run inputs")
             result = drop_result(raw, asset) if drop else grasp_result(raw, case, asset, archive)
             result.update(package_sha256=asset["package_sha256"], raw=path.relative_to(run).as_posix(), raw_sha256=digest(path))
+            if "material" in spec and plan["schema"] == "openbeam.tissue-action-run/2":
+                apply_volume_witness(run, case, plan, asset, material, archive, raw, result)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, BadZipFile) as error:
             result = {"status": "unmeasured", "stable": "unmeasured", "reason": str(error)}
         cases[case["id"]] = result
