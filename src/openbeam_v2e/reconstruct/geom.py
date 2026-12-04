@@ -312,3 +312,13 @@ def homography_between(cam_a: Camera, cam_b: Camera) -> np.ndarray:
     """
     Ka, Kb = cam_a.intrinsics.K(), cam_b.intrinsics.K()
     return Kb @ cam_b.R_cw @ cam_a.R_cw.T @ np.linalg.inv(Ka)
+
+
+def plane_coordinates(camera, pixels, height):
+    """Unproject pixel coordinates onto a world plane of constant Z."""
+    transform = camera[:, [0, 1, 3]].copy()
+    transform[:, 2] += height * camera[:, 2]
+    homogeneous = np.linalg.solve(transform, np.column_stack((pixels, np.ones(len(pixels)))).T).T
+    if np.any(np.abs(homogeneous[:, 2]) < 1e-12):
+        raise ValueError("source landmark lies on the plane horizon")
+    return homogeneous[:, :2] / homogeneous[:, 2, None]

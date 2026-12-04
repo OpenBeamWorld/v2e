@@ -23,21 +23,14 @@ from pathlib import Path
 
 import numpy as np
 
+from .geom import plane_coordinates
+
 
 def _array(values, shape, name):
     array = np.asarray(values, dtype=float)
     if array.shape != shape or not np.isfinite(array).all():
         raise ValueError(f"{name} must have shape {shape} and finite values")
     return array
-
-
-def _on_plane(camera, pixels, height):
-    transform = camera[:, [0, 1, 3]].copy()
-    transform[:, 2] += height * camera[:, 2]
-    homogeneous = np.linalg.solve(transform, np.column_stack((pixels, np.ones(len(pixels)))).T).T
-    if np.any(np.abs(homogeneous[:, 2]) < 1e-12):
-        raise ValueError("source landmark lies on the plane horizon")
-    return homogeneous[:, :2] / homogeneous[:, 2, None]
 
 
 def _pixel(camera, xy, height):
@@ -66,7 +59,7 @@ def fit_cuboid(training, validation, board_pitch_m):
     second = _array(validation["projection"], (3, 4), "validation projection")
     other = _array(validation["corners_px"], (4, 2), "validation corners")
     try:
-        floor = _on_plane(camera, landmarks[:3], 0.)
+        floor = plane_coordinates(camera, landmarks[:3], 0.)
         base = camera @ np.r_[floor[0], 0., 1.]
         vertical = camera[:, 2]
         a = vertical[:2] - landmarks[3] * vertical[2]
@@ -76,7 +69,7 @@ def fit_cuboid(training, validation, board_pitch_m):
         if height <= 0:
             raise ValueError("upper landmark must be above the support plane")
         train_size, train_angle = _footprint(floor)
-        top = _on_plane(second, other[:3], height)
+        top = plane_coordinates(second, other[:3], height)
         check_size, check_angle = _footprint(top)
         size = np.r_[train_size[::-1], height] * board_pitch_m
         train_error = np.linalg.norm(_pixel(camera, floor[0], height) - landmarks[3])
@@ -93,7 +86,7 @@ def fit_cuboid(training, validation, board_pitch_m):
 def check_source_fit(result, training_rms_px, validation_rms_px):
     """Apply the two-view tabletop cuboid acceptance criteria to a measured fit.
 
-    Rigid tabletop objects in this profile span 5–600 mm. Camera RMS values
+    Rigid tabletop objects in this profile span 5â€“600 mm. Camera RMS values
     come from independent checkerboard pixel fits. The validation image's
     marked corners must agree with the dimensions inferred from training.
     """
