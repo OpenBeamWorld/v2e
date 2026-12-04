@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 OpenBeam, LLC
+# SPDX-License-Identifier: Apache-2.0
 """Compare a single free deformable's authored rest data across MJCF and OpenUSD."""
 from __future__ import annotations
 
