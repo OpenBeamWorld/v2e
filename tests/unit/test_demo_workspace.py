@@ -83,7 +83,8 @@ def test_workspace_surface_requires_metric_support_and_two_consistent_views(tmp_
     assert mujoco.MjModel.from_xml_path(str(tmp_path / "scene.xml")).nmesh == 1
 
 
-def test_end_to_end_preserves_collisions_and_abstains_on_blank_stereo(tmp_path):
+@pytest.mark.parametrize("calibrate", [False, True])
+def test_end_to_end_preserves_collisions_and_abstains_on_blank_stereo(tmp_path, calibrate):
     observations, baseline = setup_scene(tmp_path)
     stamps = [0.0, 0.1, 0.2, 0.3, 0.4]
     calibration = {}
@@ -111,14 +112,19 @@ def test_end_to_end_preserves_collisions_and_abstains_on_blank_stereo(tmp_path):
     (observations / "timestamps.json").write_text(json.dumps({"ext1": stamps, "ext2": stamps}))
     (observations / "cameras.json").write_text(json.dumps(calibration))
     result = tmp_path / "result"
-    evidence = workspace.reconstruct(observations, baseline, result)
-    assert evidence == {"triangles": 0, "landmarks": 0, "table_texture_updated": True}
+    evidence = workspace.reconstruct(observations, baseline, result, calibrate_materials=calibrate)
+    assert evidence["triangles"] == evidence["landmarks"] == 0
+    assert evidence["table_texture_updated"]
+    if calibrate:
+        assert evidence["materials"]["table"]["index"] in (0, 1)
+        assert ET.parse(result / "scene.xml").find(".//camera") is None
     a = mujoco.MjModel.from_xml_path(str(baseline / "scene.xml"))
     b = mujoco.MjModel.from_xml_path(str(result / "scene.xml"))
     np.testing.assert_array_equal(a.body_mass, b.body_mass)
     np.testing.assert_array_equal(a.geom_size, b.geom_size)
     assert (baseline / "objects.json").read_bytes() == (result / "objects.json").read_bytes()
-    assert (baseline / "assets/table.png").read_bytes() != (result / "assets/table.png").read_bytes()
+    if not calibrate:
+        assert (baseline / "assets/table.png").read_bytes() != (result / "assets/table.png").read_bytes()
     with pytest.raises(FileExistsError):
         workspace.reconstruct(observations, baseline, result)
 
@@ -133,3 +139,14 @@ def test_timestamp_failure_keeps_baseline_and_destination_clean(tmp_path):
     assert ET.parse(baseline / "scene.xml").find("worldbody/body/geom").get("name") == "support"
     with pytest.raises(ValueError, match="outside"):
         workspace.reconstruct(observations, baseline, baseline / "nested")
+
+
+def test_material_fit_requires_both_cameras_to_support_the_change():
+    from openbeam_v2e.reconstruct.demo_materials import admitted, gain_estimate
+
+    rgb = np.full((80, 3), 100.0)
+    consistent = [(rgb, rgb * 1.8), (rgb, rgb * 1.75)]
+    assert np.all((gain_estimate(consistent) > 1.6) & (gain_estimate(consistent) < 1.8))
+    assert gain_estimate([consistent[0], (rgb, rgb * 0.40)]) is None
+    assert not admitted(np.array([20.0, 20.0]), np.array([10.0, 21.0]))
+    assert admitted(np.array([20.0, 20.0]), np.array([14.0, 19.0]))

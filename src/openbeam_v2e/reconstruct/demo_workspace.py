@@ -9,6 +9,9 @@ Install the `demo-workspace` extra and run:
 
     python -m openbeam_v2e.reconstruct.demo_workspace INPUT BASELINE OUTPUT
 
+Use `--calibrate-materials` to fit the diffuse surface colors against disjoint
+pixel samples from both exterior videos.
+
 INPUT is a RoboSimReady demo input directory. BASELINE is a self-contained
 MuJoCo submission with an axis-aligned box geom named `support` and tabletop
 texture at assets/table.png. OUTPUT must be a new sibling or separate folder.
@@ -373,7 +376,7 @@ def _build(inputs, baseline, output):
     return {"landmarks": len(points), "triangles": n, "table_texture_updated": texture is not None}
 
 
-def reconstruct(inputs: Path, baseline: Path, output: Path) -> dict:
+def reconstruct(inputs: Path, baseline: Path, output: Path, *, calibrate_materials: bool = False) -> dict:
     """Write the completed, load-tested submission atomically to a new directory."""
     inputs, baseline, output = (Path(p).resolve() for p in (inputs, baseline, output))
     if output.exists():
@@ -383,7 +386,14 @@ def reconstruct(inputs: Path, baseline: Path, output: Path) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".demo-workspace-", dir=output.parent) as scratch:
         candidate = Path(scratch) / "submission"
-        evidence = _build(inputs, baseline, candidate)
+        if calibrate_materials:
+            from .demo_materials import calibrate
+
+            stereo = Path(scratch) / "stereo"
+            evidence = _build(inputs, baseline, stereo)
+            evidence["materials"] = calibrate(inputs, baseline, stereo, candidate)
+        else:
+            evidence = _build(inputs, baseline, candidate)
         candidate.rename(output)
     return evidence
 
@@ -392,5 +402,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("input", "baseline", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--calibrate-materials", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(reconstruct(args.input, args.baseline, args.output)))
+    print(
+        json.dumps(
+            reconstruct(args.input, args.baseline, args.output, calibrate_materials=args.calibrate_materials)
+        )
+    )
