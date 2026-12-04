@@ -332,6 +332,23 @@ error, an independent corner discrepancy of at most 8 mm, at least three
 degrees of parallax and a surface within 25 degrees of horizontal. The caller
 must also establish which object physically rests on the measured surface.
 
+## Completing partially observed tools
+
+`python -m openbeam_v2e.reconstruct.demo_tool_priors INPUTS PRIOR OUTPUT` reconstructs a pen,
+marker or glue stick when one or both ends are partly hidden. Install the `demo-workspace` extra.
+`INPUTS` supplies the synchronized exterior videos, camera calibration and timestamps.
+`PRIOR` contains the original observation-derived `submission/` and `geometry.json`.
+
+The model considers horizontal and standing tools, and also a tool leaning against a known
+receptacle. Two exterior cameras compare candidate poses against movement, edges and color at
+separate source times. Nominal lengths and radii in metres are 0.137 and 0.0045 for a pen,
+0.133 and 0.0075 for a marker, and 0.094 and 0.0125 for a glue stick. These are engineering
+priors. The returned JSON distinguishes image-ranked candidates from a fallback based on class
+and support. It records the chosen dimensions, source scores, contact bodies and motion under
+one second of ordinary gravity. An output lacking a stable supported candidate retains the
+original package. Use the existing `demo_rods` method when independently measured silhouettes
+are required.
+
 ## Recovering open rigid containers
 
 `python -m openbeam_v2e.reconstruct.demo_containers INPUTS PRIOR OUTPUT` converts a solid receiver into an open box when the instruction explicitly places an object inside a box, crate, cutlery holder or utensil holder. The original exterior dimensions, body pose, density and friction carry over. The floor and four walls share an engineering thickness of 4.5% of the smaller horizontal dimension, bounded to 1.8–5 mm.
