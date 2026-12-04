@@ -417,7 +417,7 @@ def _score(ctx: AgentContext, args: Mapping[str, Any]) -> Mapping[str, Any]:
             benchmark[key] = args[key]
     if "contact_report" in benchmark and profile != "native-drop":
         raise ToolFailure("bad_arguments", "contact_report requires the native-drop profile")
-    if benchmark and profile not in ("robosimready", "robosimready-suite", "gauge-stretch", "native-drop"):
+    if benchmark and profile not in ("robosimready", "robosimready-suite", "gauge-stretch", "tissue-compression", "native-drop"):
         raise ToolFailure("bad_arguments", f"{', '.join(benchmark)} requires the robosimready profile")
     try:
         result = steps.call_step("score", run_dir=run, run=run, scene=scene, scene_path=scene,
@@ -615,7 +615,7 @@ TOOLS: tuple[ToolSpec, ...] = (
             "reconstruction": {**_PATH, "description": "Worlds profile: the reconstructed world package."},
             "case_id": {**_PATH, "description": "RoboSimReady object case identifier (required for robosimready)."},
             "benchmark_checkout": {**_PATH, "description": "RoboSimReady checkout containing the benchmark checksum catalog (required)."},
-            "benchmark_data": {**_PATH, "description": "RoboSimReady reference data directory."},
+            "benchmark_data": {**_PATH, "description": "RoboSimReady or GAUGE data directory, or the pinned tissue-compression rheometer.zip."},
             "objects": {**_PATH, "description": "External submitted objects.json for robosimready or native-drop."},
             "contact_report": {**_PATH, "description": "Raw OpenBeam contact.json for native-drop."},
             "grasp_report": {**_PATH, "description": "RoboSimReady native gripper evidence for the submitted ZIP."},

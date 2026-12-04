@@ -62,6 +62,8 @@ The optional `benchmark_data`, `objects`, and `grasp_report` paths have the same
 CLI flags. The score lives in the response's `score` field and in the optional output file.
 The MCP workspace must contain each input, including the benchmark checkout. [Scoring profiles](scoring.md)
 
+For measured tissue compression, pass `{"run":"predictions.json","profile":"tissue-compression","benchmark_data":"rheometer.zip","out":"scores/compression.json"}`. Receipt and archive must both be inside the agent workspace.
+
 ### Safety rules
 
 - **The workspace is a sandbox.** Every path argument is resolved inside `--root`; absolute paths
