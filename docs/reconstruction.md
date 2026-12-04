@@ -292,6 +292,20 @@ one position that pans, tilts and zooms, optional lens distortion and noise). Th
 them to check each stage against stated tolerances; the benchmark builds on the same renderer.
 These are self-consistency checks on synthetic footage, not accuracy claims for real video.
 
+## Measuring a pickup object's 3D axis
+
+Two calibrated exterior cameras can measure the centre, axis, length and radius of a stationary
+cylindrical tool before a pickup. Supply its complete outline in two distinct frames from each
+camera. The measurement fits the training masks, projects that fit into the held masks, then
+independently fits the held pair to measure how closely the two poses agree.
+
+With the `demo-workspace` extra installed, run
+`python -m openbeam_v2e.reconstruct.stereo_cylinder left.npz right.npz`.
+Each NPZ contains `projection`, `mask`, `held_mask`, `frame_id` and `held_frame_id`. Both
+3×4 camera projections map the same metric, Z-up world into OpenCV pixel coordinates.
+The report gives the lowest observed cylinder surface in metres. Identifying a table, box or
+receptacle that supports that surface requires separate scene evidence.
+
 ## Limits of v0
 
 - One camera at a fixed position. Pan, tilt, zoom and lens distortion are tracked; a camera
