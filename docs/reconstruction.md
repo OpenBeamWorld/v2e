@@ -255,6 +255,35 @@ With `cache` set, camera tracking and segmentation results are stored under a ke
 the video, the model, its parameters, the code of the model and the upstream results. A second
 run with the same inputs reads them back bit for bit; changing any of them recomputes.
 
+## Furniture in a registered room walkthrough
+
+Run `python -m openbeam_v2e.reconstruct.room_furniture views.json` to locate
+furniture observed from multiple camera positions. The existing
+`demo-workspace` extra supplies OpenCV. The camera poses and sparse landmarks must share
+a metric frame. Each depth map is calibrated against the visible landmarks.
+Disjoint image tiles validate the scale. Two cameras at least 18 cm apart
+must agree on the furniture class and surface position.
+
+```json
+{
+  "landmarks_m": "landmarks.npy",
+  "furniture_labels": {"19": "chair", "15": "table"},
+  "views": [
+    {"frame": 0, "arrays": "first.npz"},
+    {"frame": 1, "arrays": "second.npz"}
+  ]
+}
+```
+
+The landmark array has shape `(N, 3)` in metres. Each view archive contains
+`rgb` (uint8 RGB), `depth` (camera-axis depth), `classes` (integer class IDs),
+`camera_matrix` (3 × 3 intrinsics), and `world_from_camera` (4 × 4 rigid
+transform with camera axes right, down, forward). Images share a pixel grid.
+Set the class IDs to the vocabulary used by your segmentation model. Output
+includes contributing frame IDs, held-out depth errors, and the 5th and 95th
+percentile coordinates of the visible, corroborated surface in metres.
+A missing calibration appears as `null`.
+
 ## Synthetic clips
 
 `openbeam_v2e.reconstruct.synthetic` renders clips with exact truth from first principles (a
