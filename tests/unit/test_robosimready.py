@@ -25,6 +25,46 @@ def package(path):
     return path
 
 
+def test_native_drop_scores_raw_motion_and_binds_package(tmp_path):
+    from openbeam_v2e.score import score_run
+
+    archive = package(tmp_path / "sheet.zip")
+    rows = [{"valid": True, "actor_id": 1, "physics_steps": 800 + i * 100, "nodes": 5, "beams": 4,
+             "ground_contact_nodes": 4 if i else 0, "ground_contact_force_n": .4 if i else 0.,
+             "broken_beams": 0, "reset_count": 0, "bottom_clearance_m": 0. if i else .15,
+             "max_speed_mps": 0., "max_abs_beam_stress_n": .01} for i in range(61)]
+    raw = {"schema": "openbeam.object-contact/1", "loaded": True, "package_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+           "body": "sheet", "free_nodes": 4, "expected_nodes": 5, "expected_beams": 4,
+           "step_s": .0005, "sample_interval_steps": 100, "drop_m": .15, "actor_id": 1,
+           "samples": rows, "status": "failed"}
+    evidence = tmp_path / "contact.json"
+
+    def score():
+        evidence.write_text(json.dumps(raw))
+        return score_run(archive, profile="native-drop", contact_report=evidence)
+
+    result = score()
+    assert result["status"] == "passed"
+    assert result["contact_report_sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
+    rows[-4]["max_speed_mps"] = .051
+    assert score()["native"]["contact_reasons"] == ["unsettled"]
+    rows[30]["physics_steps"] += 1
+    with pytest.raises(ValueError, match="discontinuous drop clock"):
+        score()
+    rows[30]["physics_steps"] -= 1
+    rows[12]["broken_beams"] = 1
+    with pytest.raises(ValueError, match="invalid cumulative break count"):
+        score()
+    rows[13]["reset_count"] = 1
+    assert score()["native"]["contact_reasons"] == ["native_actor_reset"]
+    rows[-1]["valid"] = False
+    with pytest.raises(ValueError, match="drop actor changed"):
+        score()
+    raw["package_sha256"] = "a" * 64
+    with pytest.raises(ValueError, match="package digest mismatch"):
+        score()
+
+
 def frozen(tmp, reference):
     case_id = reference["case_id"]
     base = tmp / "data/benchmark"

@@ -23,12 +23,14 @@ the scorer ran successfully. Read the report for the outcome of the physical che
 
 | Profile | Input | Measurements |
 | --- | --- | --- |
+| `native-drop` | An OpenBeam object ZIP and its raw `contact.json` | Replays all 61 observations of a 150 mm free drop. Reports contact force, broken beams and maximum speed in the final ten observations. |
 | `tissue-actions` | An OpenBeam action suite (`plan.json`) or tissue repair trial (`readiness.json`), including its packages and native samples | The suite measures deformation, recovery, lift, settling and fracture controls. The repair trial scores each recorded attempt. Missing measurements remain visible. |
 | `robosimready` | An OpenBeam JBeam ZIP, an official object case ID and a local benchmark checkout | Object submission against the selected Object Real2Sim reference case. Geometry and physical evidence have separate measurements. |
 | `robosimready-suite` | One cohort of existing official evaluator `report.json` files and the frozen benchmark manifest/protocols | Report coverage, measured outcomes, geometry and task success grouped by upstream engine and track. |
 
 ```sh
 openbeam-v2e score runs/tissue --profile tissue-actions --out scores/tissue.json
+openbeam-v2e score submissions/object.zip --profile native-drop --contact-report runs/drop/contact.json
 openbeam-v2e score submissions/pink_sponge.zip --profile robosimready \
     --case-id input_3d_001 --benchmark-checkout RoboSimReady \
     --benchmark-data extracted-data --out scores/sponge.json

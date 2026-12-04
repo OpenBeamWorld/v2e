@@ -498,8 +498,9 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
               run_info: Mapping[str, Any] | None = None, options: ScoreOptions = ScoreOptions(), *,
               profile: str = "worlds", case_id: str | None = None, benchmark_checkout: str | Path | None = None,
               benchmark_data: str | Path | None = None, objects: str | Path | None = None,
-              grasp_report: str | Path | None = None, track: str | None = None, engine: str | None = None) -> dict[str, Any]:
-    """Score worlds, native tissue actions, RoboSimReady submissions, or a GAUGE stretching replay.
+              grasp_report: str | Path | None = None, track: str | None = None, engine: str | None = None,
+              contact_report: str | Path | None = None) -> dict[str, Any]:
+    """Score worlds, native drops and tissue actions, RoboSimReady submissions or GAUGE stretching.
 
     The default ``worlds`` profile uses a connector run, world package, or :class:`World`.
     Its ``reference`` defaults to the scene's world package. Each profile writes its exact
@@ -509,6 +510,8 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         raise ValueError(f"unknown score profile {profile!r}; choose from {SCORE_PROFILES}")
     benchmark_args = {"case_id": case_id, "benchmark_checkout": benchmark_checkout, "benchmark_data": benchmark_data,
                       "objects": objects, "grasp_report": grasp_report}
+    if profile != "native-drop" and contact_report is not None:
+        raise ValueError("contact_report requires the native-drop profile")
     if profile != "robosimready-suite" and (track is not None or engine is not None):
         raise ValueError("track and engine filters require the robosimready-suite profile")
     if profile == "robosimready-suite" and any(v is not None for k, v in benchmark_args.items()
@@ -516,7 +519,9 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         raise ValueError("robosimready-suite accepts benchmark_checkout, benchmark_data, track and engine")
     if profile == "gauge-stretch" and any(v is not None for k,v in benchmark_args.items() if k != "benchmark_data"):
         raise ValueError("gauge-stretch accepts benchmark_data and a recorded mesh receipt")
-    if profile not in ("robosimready", "robosimready-suite", "gauge-stretch") and any(value is not None for value in benchmark_args.values()):
+    if profile == "native-drop" and any(v is not None for k, v in benchmark_args.items() if k != "objects"):
+        raise ValueError("native-drop accepts a package, contact_report and optional objects manifest")
+    if profile not in ("robosimready", "robosimready-suite", "gauge-stretch", "native-drop") and any(value is not None for value in benchmark_args.values()):
         supplied = ", ".join(key for key, value in benchmark_args.items() if value is not None)
         raise ValueError(f"{supplied} requires the robosimready profile")
     if profile == "worlds":
@@ -527,7 +532,13 @@ def score_run(run: str | Path | World, reference: str | Path | World | None = No
         if not isinstance(run, (str, Path)):
             raise ValueError(f"{profile} needs a path to recorded evidence")
         path = Path(run)
-        if profile == "gauge-stretch":
+        if profile == "native-drop":
+            if contact_report is None or not path.is_file():
+                raise ValueError("native-drop requires a submitted ZIP and contact_report")
+            from openbeam_v2e.score.tissue_actions import score_native_drop
+
+            report = score_native_drop(path, Path(contact_report), Path(objects) if objects is not None else None)
+        elif profile == "gauge-stretch":
             if benchmark_data is None:
                 raise ValueError("gauge-stretch requires benchmark_data containing GAUGE foam stretching measurements")
             from openbeam_v2e.score.gauge_stretch import score_gauge_stretch

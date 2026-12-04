@@ -115,7 +115,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--case-id", help="robosimready: required object case identifier")
     p.add_argument("--benchmark-checkout", help="RoboSimReady checkout with the frozen benchmark manifest and checksums")
     p.add_argument("--benchmark-data", help="Published reference data directory for the RoboSimReady or GAUGE profile.")
-    p.add_argument("--objects", help="robosimready: external submitted objects.json")
+    p.add_argument("--objects", help="external submitted objects.json for robosimready or native-drop")
+    p.add_argument("--contact-report", help="native-drop: fixed-step contact.json from OpenBeam's local or hosted drop probe")
     p.add_argument("--grasp-report", help="robosimready: native gripper report for the submitted ZIP")
     p.add_argument("--out", help="write the score to a JSON file or to score.json in a directory")
 
@@ -246,7 +247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "score":
             tool_args = {"run": args.run}
             for key in ("profile", "scene", "reconstruction", "out", "case_id", "benchmark_checkout", "benchmark_data", "track", "engine",
-                        "objects", "grasp_report"):
+                        "objects", "grasp_report", "contact_report"):
                 if getattr(args, key) is not None:
                     tool_args[key] = getattr(args, key)
             return _emit(call_tool(ctx, "score", tool_args))

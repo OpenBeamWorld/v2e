@@ -13,6 +13,8 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 import numpy as np
+from openbeam_v2e.schema import jsonio
+
 from .native_material import read_material
 from .native_volume import read_volume_witness
 
@@ -89,7 +91,8 @@ def drop_result(raw, asset):
         check(count(r["physics_steps"]) == rows[0]["physics_steps"] + i * 100, "discontinuous drop clock")
         check(count(r["ground_contact_nodes"]) <= len(asset["nodes"]), "invalid ground-contact count")
         count(r["reset_count"])
-        check(count(r["broken_beams"]) <= beams and (i == 0 or r["broken_beams"] >= rows[i - 1]["broken_beams"]),
+        check(count(r["broken_beams"]) <= beams
+              and (i == 0 or r["reset_count"] or r["broken_beams"] >= rows[i - 1]["broken_beams"]),
               "invalid cumulative break count")
         number(r["bottom_clearance_m"])
         for key in ("max_speed_mps", "max_abs_beam_stress_n", "ground_contact_force_n"):
@@ -118,6 +121,22 @@ def drop_result(raw, asset):
                "first_observed_break_step": next((r["physics_steps"] for r in rows if r["broken_beams"]), None)}
     return {"status": status, "stable": status, "native": {"contact_reasons": reasons, "drop_measurements": metrics,
             "gates": {"native_load": "passed", "drop_and_settle": status, "stability": status}}}
+
+
+def score_native_drop(package: Path, contact_report: Path, objects: Path | None = None) -> dict:
+    """Score a standalone 150 mm free drop against the exact actor ZIP used in the trial."""
+    asset = read_material(package, objects)
+    evidence = contact_report.read_bytes()
+    raw = jsonio.loads(evidence.decode("utf-8"))
+    check(isinstance(raw, dict) and raw.get("package_sha256") == asset["package_sha256"],
+          "native drop package digest mismatch")
+    check(raw.get("loaded") is True, "native drop load was not confirmed")
+    try:
+        result = drop_result(raw, asset)
+    except (KeyError, TypeError, IndexError) as exc:
+        raise ValueError("incomplete native drop evidence") from exc
+    return {"schema": "v2e.native-drop/1", "body": asset["body"], "package_sha256": asset["package_sha256"],
+            "contact_report_sha256": hashlib.sha256(evidence).hexdigest(), **result}
 
 
 def contact_channels(contact, names, pad_groups, ids):
