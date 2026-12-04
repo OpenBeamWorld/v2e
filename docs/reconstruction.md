@@ -332,6 +332,12 @@ error, an independent corner discrepancy of at most 8 mm, at least three
 degrees of parallax and a surface within 25 degrees of horizontal. The caller
 must also establish which object physically rests on the measured surface.
 
+## Recovering open rigid containers
+
+`python -m openbeam_v2e.reconstruct.demo_containers INPUTS PRIOR OUTPUT` converts a solid receiver into an open box when the instruction explicitly places an object inside a box, crate, cutlery holder or utensil holder. The original exterior dimensions, body pose, density and friction carry over. The floor and four walls share an engineering thickness of 4.5% of the smaller horizontal dimension, bounded to 1.8–5 mm.
+
+`INPUTS/instruction.txt` supplies the placement instruction. `PRIOR` contains the observation-derived `submission/` package, `geometry.json` with the receiver’s measured support score, and `observation.json` with the moved object’s observed start and final metric centres. The observed object must travel from outside the original footprint to inside it. The command checks the physical opening from five floor positions and four wall directions, then runs half a second of passive MuJoCo simulation. Its JSON result records the source positions, dimensions, thickness prior and contact checks. An unsupported revision copies the original package byte-for-byte. `OUTPUT` must be a new directory outside the source inputs.
+
 ## Limits of v0
 
 - One camera at a fixed position. Pan, tilt, zoom and lens distortion are tracked; a camera
