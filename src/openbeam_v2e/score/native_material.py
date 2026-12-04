@@ -47,7 +47,8 @@ def _rows(part, section, header):
             raise ValueError(f"invalid native {section} row")
 
 
-def read_material(package: Path, objects: Path | None = None, *, expected_body: str | None = None) -> dict:
+def read_material(package: Path, objects: Path | None = None, *, expected_body: str | None = None,
+                  for_native_run: bool = False) -> dict:
     """Validate identity and free connectivity. Disconnected fixed camera mounts carry no material."""
     if expected_body is not None and (not isinstance(expected_body, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", expected_body)):
         raise ValueError("expected_body must be a native actor identifier")
@@ -119,6 +120,10 @@ def read_material(package: Path, objects: Path | None = None, *, expected_body: 
         triangles.append(tri)
     if not triangles:
         raise ValueError("missing native collision surface")
+    # OpenBeam stores at most MAX_CABS enabled triangles on one live actor.
+    # Geometry-only comparisons can still measure the submitted surface.
+    if for_native_run and len(triangles) > 3000:
+        raise ValueError(f"native actor has {len(triangles)} enabled triangles, exceeding the 3000-triangle limit")
     return {"body": body, "label": label, "package_sha256": digest.hexdigest(), "nodes": free, "masses_kg": masses,
             "triangles": triangles, "beams": links, "counts": {"authored_nodes": len(positions),
             "free_nodes": len(free), "beams": beam_count, "collision_faces": len(triangles)}}

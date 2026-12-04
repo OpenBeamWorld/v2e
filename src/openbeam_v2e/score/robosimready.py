@@ -215,7 +215,7 @@ def score_robosimready(run: Path, *, case_id: str, benchmark_checkout: Path, ben
     """Score source dimensions and surface fidelity. Optional motion is measured relative to the initial native shape."""
     if not isinstance(case_id, str) or not re.fullmatch(r"input_[23]d_[0-9]+", case_id):
         raise ValueError("expected a deformable object case such as input_3d_001")
-    material = read_material(run, objects)
+    material = read_material(run, objects, for_native_run=grasp_report is not None)
     checkout = Path(benchmark_checkout).resolve()
     data = Path(benchmark_data).resolve() if benchmark_data else checkout / "data"
     root = (data / "benchmark").resolve()

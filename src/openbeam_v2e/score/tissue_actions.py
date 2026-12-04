@@ -125,7 +125,7 @@ def drop_result(raw, asset):
 
 def score_native_drop(package: Path, contact_report: Path, objects: Path | None = None) -> dict:
     """Score a standalone 150 mm free drop against the exact actor ZIP used in the trial."""
-    asset = read_material(package, objects)
+    asset = read_material(package, objects, for_native_run=True)
     evidence = contact_report.read_bytes()
     raw = jsonio.loads(evidence.decode("utf-8"))
     check(isinstance(raw, dict) and raw.get("package_sha256") == asset["package_sha256"],
@@ -675,7 +675,7 @@ def score_readiness(run):
             path = bounded(run, attempt["report"])
             check(archive.parent == bounded(run, folder) and path == bounded(run, folder, "native", "grasp-report.json"),
                   "attempt evidence belongs to another attempt")
-            asset = read_material(archive, expected_body="so101_foam")
+            asset = read_material(archive, expected_body="so101_foam", for_native_run=True)
             raw = read_json(path)
             check(raw["package_sha256"] == asset["package_sha256"] == attempt["package_sha256"],
                   "native and submitted attempt package digests differ")
@@ -784,7 +784,7 @@ def score_tissue_actions(run: Path) -> dict:
             spec = plan["suite"]["assets"][name]
             archive = bounded(run, "assets", name, "asset.zip")
             manifest = bounded(run, "assets", name, "objects.json") if "material" in spec else None
-            asset = read_material(archive, manifest)
+            asset = read_material(archive, manifest, for_native_run=True)
             check(asset["package_sha256"] == entry["package_sha256"], "prepared asset digest mismatch")
             if "material" in spec:
                 with ZipFile(archive) as z:

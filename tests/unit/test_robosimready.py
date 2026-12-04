@@ -12,17 +12,35 @@ from openbeam_v2e.score.native_material import read_material
 from openbeam_v2e.score.robosimready import _motion, _reference_points, _sample, _shape_score, score_robosimready
 
 
-def package(path):
+def package(path, *, triangles=None):
     manifest = {"objects": [{"id": "object", "body_names": ["sheet"], "label": "cloth"}]}
     part = {"slotType": "main", "nodes": [["id", "posX", "posY", "posZ"], {"nodeWeight": .01},
             ["a", 0, 0, 0], ["b", 2, 0, 0], ["c", 2, 1, 0], ["d", 0, 1, 0],
             {"fixed": True, "nodeWeight": 400}, ["camera", 99, 99, 99]],
             "beams": [["id1:", "id2:"], ["a", "b"], ["b", "c"], ["c", "d"], ["d", "a"]],
             "triangles": [["id1:", "id2:", "id3:"], ["a", "b", "c"], ["a", "c", "d"]]}
+    if triangles is not None:
+        part["nodes"] = [*part["nodes"][:2], ["o", 0, 0, 0], *[[str(i), i, 1, 0] for i in range(triangles + 1)]]
+        part["beams"] = [part["beams"][0], *[["o", str(i)] for i in range(triangles + 1)]]
+        part["triangles"] = [part["triangles"][0], {"optional": True},
+                             *[["o", str(i), str(i + 1)] for i in range(triangles)]]
     with ZipFile(path, "w") as archive:
         archive.writestr("objects.json", json.dumps(manifest))
         archive.writestr("vehicles/sheet/sheet.jbeam", json.dumps({"sheet": part}))
     return path
+
+
+def test_native_capacity_preserves_geometry_only_comparisons(tmp_path):
+    limit = package(tmp_path / "limit.zip", triangles=3000)
+    assert read_material(limit, for_native_run=True)["counts"]["collision_faces"] == 3000
+    over = package(tmp_path / "over.zip", triangles=3001)
+    assert read_material(over)["counts"]["collision_faces"] == 3001
+    from openbeam_v2e.score import score_run
+    capture = tmp_path / "contact.json"
+    capture.write_text(json.dumps({"schema": "openbeam.object-contact/1", "loaded": False,
+                                  "package_sha256": hashlib.sha256(over.read_bytes()).hexdigest(), "samples": []}))
+    with pytest.raises(ValueError, match="3001 enabled triangles"):
+        score_run(over, profile="native-drop", contact_report=capture)
 
 
 def test_native_drop_scores_raw_motion_and_binds_package(tmp_path):
