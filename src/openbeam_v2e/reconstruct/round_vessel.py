@@ -345,6 +345,110 @@ def add_round_shell(
     return thickness
 
 
+def _shell_inertial(base, rim, height, thickness, mass_kg, density_kg_m3):
+    """Integrate the axisymmetric material, with a solid floor and annular wall above it."""
+    if (mass_kg is None) == (density_kg_m3 is None):
+        raise ValueError("Supply exactly one of mass_kg and density_kg_m3")
+    value = mass_kg if mass_kg is not None else density_kg_m3
+    if not np.isscalar(value) or isinstance(value, (bool, np.bool_)):
+        raise ValueError("Mass or density must be a positive finite scalar")
+    value = float(value)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Mass or density must be a positive finite scalar")
+
+    # Three-point Gauss integration is exact for the degree-four moment integrands
+    # on each side of the floor. All z coordinates are relative to the body centre.
+    points, weights = np.polynomial.legendre.leggauss(3)
+    spans = np.array([thickness, height - thickness])[:, None]
+    levels = np.array([0, thickness])[:, None] + spans * ((points + 1) / 2)
+    outer = base + (rim - base) * (levels / height)
+    inner = np.zeros_like(outer)
+    inner[1] = outer[1] - thickness
+    areas = np.pi * (outer - inner) * (outer + inner)
+    dv = areas * spans * weights / 2
+    volume = dv.sum()
+    mass = value if mass_kg is not None else value * volume
+    dm = mass * (dv / volume)
+    z = levels - height / 2
+    centroid = np.sum((dv / volume) * z)
+    axial = np.sum(dm * (outer**2 + inner**2)) / 2
+    transverse = axial / 2 + np.sum(dm * (z - centroid) ** 2)
+    if not np.isfinite([mass, centroid, axial, transverse]).all() or min(mass, axial, transverse) <= 0:
+        raise ValueError("Shell mass and moments must be finite and positive")
+    return ET.Element(
+        "inertial",
+        mass=format(mass, ".17g"),
+        pos=f"0 0 {centroid:.17g}",
+        diaginertia=f"{transverse:.17g} {transverse:.17g} {axial:.17g}",
+    )
+
+
+def add_free_round_shell(
+    asset: ET.Element,
+    body: ET.Element,
+    *,
+    center_xy_m,
+    support_z_m,
+    base_radius_m,
+    rim_radius_m,
+    height_m,
+    mass_kg: float | None = None,
+    density_kg_m3: float | None = None,
+    material=None,
+) -> float:
+    """Build a freely moving, upright MJCF vessel and return its wall thickness in metres.
+
+    Supply the mass of the empty vessel or a uniform shell density. The inertial
+    frame describes the smooth hollow frustum approximated by the contact geoms.
+    The named body must be a direct child of worldbody and may contain replaceable
+    geoms and one plain freejoint. Use the default MJCF inertiafromgeom="auto".
+    """
+    if body.tag != "body" or not body.get("name"):
+        raise ValueError("A named MJCF body is required")
+    if (
+        body.attrib.keys() - {"name", "pos", "quat", "euler", "mocap"}
+        or body.get("mocap", "false") != "false"
+    ):
+        raise ValueError("The movable shell needs an independently positioned, upright body")
+    if "quat" in body.attrib and "euler" in body.attrib:
+        raise ValueError("Conflicting body orientations")
+    for key, identity in (("quat", [1, 0, 0, 0]), ("euler", [0, 0, 0])):
+        if key in body.attrib and list(map(float, body.get(key).split())) != identity:
+            raise ValueError("The movable shell needs a world-aligned body")
+    joints = body.findall("freejoint")
+    if (
+        len(joints) > 1
+        or any(child.tag not in ("geom", "freejoint") or len(child) for child in body)
+        or any(joint.attrib.keys() - {"name"} for joint in joints)
+    ):
+        raise ValueError("Only geoms and one plain freejoint are supported on the movable shell")
+    if {"mass", "density"}.intersection(material or {}):
+        raise ValueError("Supply mass_kg or density_kg_m3 separately from the geom material")
+
+    base, rim, height = _vector([base_radius_m, rim_radius_m, height_m], 3, "shell")
+    thickness = _wall_thickness(base, rim)
+    if min(base, rim, height) <= thickness:
+        raise ValueError("Exterior dimensions must exceed the engineering wall thickness")
+    inertial = _shell_inertial(base, rim, height, thickness, mass_kg, density_kg_m3)
+    # Share the fixed body's validated contact geometry without weakening its joint guard.
+    shell = ET.Element("body", name=body.attrib["name"])
+    add_round_shell(
+        asset,
+        shell,
+        center_xy_m=center_xy_m,
+        support_z_m=support_z_m,
+        base_radius_m=base,
+        rim_radius_m=rim,
+        height_m=height,
+        material=material,
+    )
+    body.set("pos", shell.attrib["pos"])
+    for geom in shell:
+        geom.set("mass", "0")
+    body[:] = [joints[0] if joints else ET.Element("freejoint"), inertial, *shell]
+    return thickness
+
+
 def check_round_shell(
     scene: Path,
     *,

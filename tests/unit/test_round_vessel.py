@@ -6,7 +6,12 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import pytest
 
-from openbeam_v2e.reconstruct.round_vessel import add_round_shell, check_round_shell, measure_round_vessel
+from openbeam_v2e.reconstruct.round_vessel import (
+    add_free_round_shell,
+    add_round_shell,
+    check_round_shell,
+    measure_round_vessel,
+)
 
 
 def videos(folder, *, blank_second=False):
@@ -147,6 +152,160 @@ def test_open_tapered_shell_compiles_and_catches_a_falling_object(tmp_path):
         mujoco.mj_step(m, d)
     assert abs(d.xpos[m.body("drop").id, 2] - (thickness + 0.006)) < 0.002
     assert any(m.geom("probe").id in c.geom and m.geom("cup_base").id in c.geom for c in d.contact)
+
+
+_CYLINDER = {
+    "center_xy_m": [0, 0],
+    "support_z_m": 0,
+    "base_radius_m": 0.04,
+    "rim_radius_m": 0.04,
+    "height_m": 0.09,
+}
+
+
+def test_free_shell_moments_match_a_disk_and_hollow_cylinder():
+    body, asset = ET.Element("body", name="cup"), ET.Element("asset")
+    density = 900
+    t = add_free_round_shell(asset, body, **_CYLINDER, density_kg_m3=density)
+    r, h = _CYLINDER["rim_radius_m"], _CYLINDER["height_m"]
+    floor_mass = density * np.pi * r**2 * t
+    wall_mass = density * np.pi * (r**2 - (r - t) ** 2) * (h - t)
+    z1, z2 = (t - h) / 2, t / 2
+    z = (floor_mass * z1 + wall_mass * z2) / (floor_mass + wall_mass)
+    axial = (floor_mass * r**2 + wall_mass * (r**2 + (r - t) ** 2)) / 2
+    transverse = (
+        axial / 2
+        + floor_mass * (t**2 / 12 + (z1 - z) ** 2)
+        + wall_mass * ((h - t) ** 2 / 12 + (z2 - z) ** 2)
+    )
+    inertial = body.find("inertial")
+    assert float(inertial.get("mass")) == pytest.approx(floor_mass + wall_mass, rel=1e-12)
+    np.testing.assert_allclose(np.fromstring(inertial.get("pos"), sep=" "), [0, 0, z], rtol=1e-12)
+    np.testing.assert_allclose(
+        np.fromstring(inertial.get("diaginertia"), sep=" "), [transverse, transverse, axial], rtol=1e-12
+    )
+    assert len(body.findall("freejoint")) == 1
+    assert all(geom.get("mass") == "0" for geom in body.findall("geom"))
+
+
+@pytest.mark.parametrize("base,rim", [(0.031, 0.044), (0.044, 0.031)])
+def test_tapered_free_shell_volume_and_compiled_aperture(tmp_path, base, rim):
+    mujoco = pytest.importorskip("mujoco")
+    doc = ET.fromstring('<mujoco><asset/><worldbody><body name="cup"/></worldbody></mujoco>')
+    geo = dict(
+        _CYLINDER, base_radius_m=base, rim_radius_m=rim, support_z_m=0.04, center_xy_m=[0.02, -0.03]
+    )
+    density = 1100
+    t = add_free_round_shell(doc.find("asset"), doc.find("worldbody/body"), **geo, density_kg_m3=density)
+    h = geo["height_m"]
+
+    def solid_volume(b, r, height):
+        return np.pi * height * (b**2 + b * r + r**2) / 3
+
+    inner_base = base + (rim - base) * t / h - t
+    expected = density * (solid_volume(base, rim, h) - solid_volume(inner_base, rim - t, h - t))
+    scene = tmp_path / "cup.xml"
+    scene.write_bytes(ET.tostring(doc))
+    model = mujoco.MjModel.from_xml_path(str(scene))
+    assert model.body_mass[model.body("cup").id] == pytest.approx(expected, rel=1e-12)
+    assert model.nv == 6
+    assert check_round_shell(scene, body_name="cup", **geo)["passed"]
+
+
+def test_passive_pinch_and_release_preserve_previous_mass():
+    mujoco = pytest.importorskip("mujoco")
+    doc = ET.fromstring(
+        '<mujoco><asset/><worldbody><geom name="table" type="plane" size="1 1 .1"/>'
+        '<body name="cup"><freejoint name="cup_joint"/>'
+        '<geom type="cylinder" size=".04 .045" density="350"/></body></worldbody></mujoco>'
+    )
+    world = doc.find("worldbody")
+    original = mujoco.MjModel.from_xml_string(ET.tostring(doc).decode())
+    mass = original.body_mass[original.body("cup").id]
+    add_free_round_shell(
+        doc.find("asset"),
+        world.find("body"),
+        **dict(_CYLINDER, support_z_m=0.075),
+        mass_kg=mass,
+        material={"friction": ".7 .005 .0001"},
+    )
+    # Preloaded sliding pads support the cup by friction, with no force applied to the cup.
+    for side in (-1, 1):
+        x = side * (0.04 * np.cos(np.pi / 20) + 0.004)
+        finger = ET.SubElement(world, "body", pos=f"{x} 0 .120")
+        ET.SubElement(
+            finger,
+            "joint",
+            name=f"jaw{side}",
+            type="slide",
+            axis=f"{side} 0 0",
+            stiffness="500",
+            springref="-.01",
+            damping="1.5",
+        )
+        ET.SubElement(finger, "geom", name=f"pad{side}", type="box", size=".004 .005 .016", mass=".05")
+    model = mujoco.MjModel.from_xml_string(ET.tostring(doc).decode())
+    cup = model.body("cup").id
+    assert model.body_mass[cup] == mass
+    assert model.joint("cup_joint").type[0] == mujoco.mjtJoint.mjJNT_FREE
+    data = mujoco.MjData(model)
+    mujoco.mj_step(model, data, nstep=200)
+    assert abs(data.xpos[cup, 2] - 0.12) < 0.004
+    for side in (-1, 1):
+        pad = model.geom(f"pad{side}").id
+        assert any(pad in c.geom and cup in model.geom_bodyid[c.geom] for c in data.contact)
+        data.qfrc_applied[model.joint(f"jaw{side}").dofadr] = 15
+    mujoco.mj_step(model, data, nstep=300)
+    assert abs(data.xpos[cup, 2] - 0.045) < 0.001
+    assert np.isfinite(data.qpos).all() and np.linalg.norm(data.qvel[:6]) < 0.01
+    assert any(
+        model.geom("table").id in c.geom and cup in model.geom_bodyid[c.geom] for c in data.contact
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"mass_kg": 0},
+        {"density_kg_m3": -1},
+        {"mass_kg": np.inf},
+        {"density_kg_m3": np.nan},
+        {"density_kg_m3": 700, "mass_kg": 0.1},
+        {"mass_kg": 0.1, "material": {"density": "700"}},
+    ],
+)
+def test_free_shell_requires_a_single_valid_mass_source(options):
+    body, asset = ET.Element("body", name="cup"), ET.Element("asset")
+    with pytest.raises(ValueError):
+        add_free_round_shell(asset, body, **_CYLINDER, **options)
+    assert len(asset) == len(body) == 0
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        '<body name="cup" euler="15 0 0"/>',
+        '<body name="cup" mocap="true"/>',
+        '<body name="cup"><inertial mass="1"/></body>',
+        '<body name="cup"><joint type="hinge"/></body>',
+        '<body name="cup"><freejoint/><freejoint/></body>',
+        '<body name="cup"><body name="handle"/></body>',
+    ],
+)
+def test_free_shell_preserves_unsupported_bodies(xml):
+    body, asset = ET.fromstring(xml), ET.Element("asset")
+    before = ET.tostring(body)
+    with pytest.raises(ValueError):
+        add_free_round_shell(asset, body, **_CYLINDER, mass_kg=0.1)
+    assert ET.tostring(body) == before and len(asset) == 0
+
+
+def test_fixed_shell_still_rejects_movable_bodies():
+    body, asset = ET.fromstring('<body name="cup"><freejoint/></body>'), ET.Element("asset")
+    with pytest.raises(ValueError, match="fixed"):
+        add_round_shell(asset, body, **_CYLINDER)
+    assert body.find("freejoint") is not None and len(asset) == 0
 
 
 def test_empty_rim_refines_held_photo_boundaries(tmp_path):

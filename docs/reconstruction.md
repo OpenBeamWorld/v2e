@@ -660,6 +660,27 @@ The estimator measures the empty opening at two distinct times in both cameras. 
 
 `add_round_shell(asset, body, **result["geometry"], material=properties)` builds a fixed open MJCF body from an accepted fit. The base and twenty convex side sections share a wall thickness of 5.5% of the smaller radius, bounded to 1.8–5 mm. This thickness is an engineering prior. The function returns it in metres and preserves the supplied material and contact properties. Once the scene is saved, `check_round_shell(scene, body_name="target", **result["geometry"])` checks that six rays reach the physical floor and eight reach the interior walls. To test the empty opening of a loaded vessel, pass the moved object’s body name as `exclude_body`.
 
+### Movable cups
+
+Use `add_free_round_shell` from the same module when the vessel itself moves. Supply the initial dimensions and support height from the observations. The stationary opening estimator above requires observations of a vessel that stays in place.
+
+```python
+from openbeam_v2e.reconstruct.round_vessel import add_free_round_shell, check_round_shell
+
+prior_mass = float(prior_model.body_mass[prior_model.body("cup").id])
+thickness_m = add_free_round_shell(
+    asset, cup_body, **geometry, mass_kg=prior_mass, material=properties
+)
+tree.write(scene_path)
+opening = check_round_shell(scene_path, body_name="cup", **geometry)
+```
+
+Pass exactly one of `mass_kg` for the empty vessel or `density_kg_m3` for the shell material. Keep mass and density out of the MJCF material dictionary. Record how the value was obtained. A mass carried over from an earlier reconstruction remains an estimate.
+
+The builder puts one free joint on a named, world-aligned body directly under `worldbody`. It replaces the body's geoms, preserves an existing plain free joint and its name, and refuses other children or rotated frames. Use MJCF's default `inertiafromgeom="auto"`. The explicit inertial element gives the center of mass and principal moments of a uniform, smooth hollow frustum with a solid floor. The floor and side wall occupy disjoint height intervals in that calculation. The same 20 convex wall sections and circular base used for fixed vessels approximate the contact surface and contribute no additional mass. Handles and contents are outside this model.
+
+Check the opening at the initial pose and test the intended grasp separately. The ray check alone cannot establish that a particular gripper will hold the cup.
+
 ## Recovering open rigid containers
 
 `python -m openbeam_v2e.reconstruct.demo_containers INPUTS PRIOR OUTPUT` converts a solid receiver into an open box when the instruction explicitly places an object inside a box, crate, cutlery holder or utensil holder. The original exterior dimensions, body pose, density and friction carry over. The floor and four walls share an engineering thickness of 4.5% of the smaller horizontal dimension, bounded to 1.8–5 mm.
