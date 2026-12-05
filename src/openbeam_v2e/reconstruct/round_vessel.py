@@ -24,7 +24,7 @@ _DIMENSIONS = {
 _CAMERAS = ("ext1", "ext2")
 
 
-def _frames(folder, role):
+def _video_frames(folder, fractions, *, max_width=None, require_distinct=True):
     import cv2
 
     calibration = json.loads((folder / "cameras.json").read_bytes())
@@ -39,8 +39,6 @@ def _frames(folder, role):
     end = min(t[-1] for t in stamps.values())
     if end <= begin:
         raise ValueError("The exterior streams have no common time interval")
-    phases = (2, 3, 0) if role == "source" else (0, 1, 3)
-    views = []
     for name in _CAMERAS:
         camera = calibration[name]
         pose = np.asarray(camera["pose_camera_to_base"], dtype=float)
@@ -56,15 +54,17 @@ def _frames(folder, role):
             or min(width, height, fx, fy) <= 0
         ):
             raise ValueError(f"Invalid exterior camera calibration for {name}")
-        scale = min(1.0, 800 / width)
+        scale = min(1.0, max_width / width) if max_width is not None else 1.0
         size = (round(scale * width), round(scale * height))
-        intrinsic = np.array([[scale * fx, 0, scale * cx], [0, scale * fy, scale * cy], [0, 0, 1.0]])
+        intrinsic = np.array(
+            [[scale * fx, 0, scale * cx], [0, scale * fy, scale * cy], [0, 0, 1.0]]
+        )
         projection = intrinsic @ np.linalg.inv(pose)[:3]
         indices = [
             int(np.argmin(abs(stamps[name] - (begin + t * (end - begin)))))
-            for t in (0.035, 0.115, 0.845, 0.955)
+            for t in fractions
         ]
-        if len(set(indices)) != len(indices):
+        if require_distinct and len(set(indices)) != len(indices):
             raise ValueError(f"{name} cannot provide four independent source frames")
         capture = cv2.VideoCapture(str(folder / (name + ".mp4")))
         frames = []
@@ -73,13 +73,32 @@ def _frames(folder, role):
                 capture.set(cv2.CAP_PROP_POS_FRAMES, idx)
                 ok, frame = capture.read()
                 if not ok or frame.shape[:2] != (height, width):
-                    raise ValueError(f"{name} frame {idx} is missing or disagrees with its calibration")
-                scaled = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-                frames.append(cv2.GaussianBlur(scaled, (3, 3), 0.65))
+                    raise ValueError(
+                        f"{name} frame {idx} is missing or disagrees with its calibration"
+                    )
+                frames.append(
+                    cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+                    if scale != 1.0
+                    else frame
+                )
         finally:
             capture.release()
+        yield name, projection, pose[:3, 3], size, indices, frames
+
+
+def _frames(folder, role):
+    import cv2
+
+    phases = (2, 3, 0) if role == "source" else (0, 1, 3)
+    views = []
+    for name, projection, origin, size, indices, raw in _video_frames(
+        folder, (0.035, 0.115, 0.845, 0.955), max_width=800
+    ):
+        frames = [cv2.GaussianBlur(frame, (3, 3), 0.65) for frame in raw]
         first, held, _ = phases
-        delta = np.max(abs(frames[first].astype(float) - frames[held].astype(float)), axis=2)
+        delta = np.max(
+            abs(frames[first].astype(float) - frames[held].astype(float)), axis=2
+        )
         stable = cv2.GaussianBlur(np.uint8(delta < 32), (3, 3), 0.65)
         evidence = []
         for idx in phases:
@@ -96,7 +115,7 @@ def _frames(folder, role):
         views.append(
             dict(
                 projection=projection,
-                origin=pose[:3, 3],
+                origin=origin,
                 size=size,
                 phases=evidence,
                 camera=name,

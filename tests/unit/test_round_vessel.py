@@ -147,3 +147,46 @@ def test_open_tapered_shell_compiles_and_catches_a_falling_object(tmp_path):
         mujoco.mj_step(m, d)
     assert abs(d.xpos[m.body("drop").id, 2] - (thickness + 0.006)) < 0.002
     assert any(m.geom("probe").id in c.geom and m.geom("cup_base").id in c.geom for c in d.contact)
+
+
+def test_empty_rim_refines_held_photo_boundaries(tmp_path):
+    from openbeam_v2e.reconstruct.rim_refinement import refine_round_rim
+
+    videos(tmp_path)
+    geometry = {
+        "center_xy_m": [0.492, 0.012],
+        "support_z_m": 0.0,
+        "base_radius_m": 0.047,
+        "rim_radius_m": 0.073,
+        "height_m": 0.046,
+    }
+    result = refine_round_rim(tmp_path, **geometry)
+    assert result["accepted"], result
+    fitted = result["geometry"]
+    assert np.linalg.norm(np.array(fitted["center_xy_m"]) - [0.48, 0.02]) < 0.012
+    assert abs(fitted["rim_radius_m"] - 0.081) < 0.008
+    assert abs(fitted["height_m"] - 0.055) < 0.012
+    assert fitted["base_radius_m"] == geometry["base_radius_m"]
+    for row in result["held_views"]:
+        fit_indices = set(result["frames"][row["camera"]][:2])
+        assert len(row["observations"]) >= 2
+        assert all(
+            v["frame"] not in fit_indices and v["candidate"] > v["original"]
+            for v in row["observations"]
+        )
+
+
+def test_empty_rim_abstains_when_one_camera_has_no_lip(tmp_path):
+    from openbeam_v2e.reconstruct.rim_refinement import refine_round_rim
+
+    videos(tmp_path, blank_second=True)
+    result = refine_round_rim(
+        tmp_path,
+        center_xy_m=[0.49, 0.015],
+        support_z_m=0.0,
+        base_radius_m=0.047,
+        rim_radius_m=0.074,
+        height_m=0.047,
+    )
+    assert not result["accepted"]
+    assert "geometry" not in result
