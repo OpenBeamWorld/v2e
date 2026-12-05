@@ -388,6 +388,51 @@ one second of ordinary gravity. An output lacking a stable supported candidate r
 original package. Use the existing `demo_rods` method when independently measured silhouettes
 are required.
 
+### Measuring a visible cap and barrel
+
+For a horizontal pen or marker with two visible color bands, add
+`--banded-prompt outlines.json` to the command above or pass `banded_prompt`
+to `demo_tool_priors.reconstruct`. This mode reads the existing `PRIOR/submission/`
+directly. It expects a free capsule named `moved_body` with an explicit density,
+on a horizontal box named `support` attached to the stationary `table`.
+
+In each exterior video, choose a crop around the rod while it rests on the table.
+Outline the cap and barrel separately in the crop. The crop uses full-resolution
+left, top, width and height in pixels. Polygon vertices use crop-relative
+`[x, y]` pixels in perimeter order. Supply both views in the same file.
+
+```json
+{
+  "ext1": {
+    "crop_xywh": [200, 130, 150, 60],
+    "cap": [[12, 20], [38, 20], [38, 35], [12, 35]],
+    "barrel": [[38, 20], [131, 20], [131, 35], [38, 35]]
+  },
+  "ext2": {
+    "crop_xywh": [410, 70, 60, 140],
+    "cap": [[18, 94], [33, 94], [33, 119], [18, 119]],
+    "barrel": [[18, 12], [33, 12], [33, 94], [18, 94]]
+  }
+}
+```
+
+The model segments RGB frames at 2.5% and 9.5% of the common time interval
+with two- and three-pixel outline margins. Both frames should show the same
+stationary tool. The optional `axis` is a previously measured unit vector
+in the robot base frame. An independent `alternate_support_z_m` observation
+and image shifts up to four pixels can inform the radius uncertainty.
+
+The first frame, original calibration and tabletop height determine the pose.
+The fit allows lengths of 75–180 mm, radii of 3.5–13 mm and caps occupying
+10–40% of the length. Overlapping radius ranges produce a single
+length-weighted radius. Both sections touch the table and inherit the
+original density and friction. The JSON records the ranges, number of fits
+at their iteration limit, sampled colors and silhouette errors. In both
+second-frame views, overlap and mean boundary error must improve beyond
+the variation between frames. A gravity check measures support contacts,
+drift and speed. On an inconclusive result the output retains the original
+submission.
+
 ## Projecting observed color onto a support surface
 
 The optional `--project-support-appearance` flag projects real video colors onto the existing stationary MuJoCo box named `support`. It fits color at three synchronized times per exterior camera and checks for temporal stability at three more. A final check compares native renders with three independent times excluded from the geometry, appearance fit and stability mask. An admitted patch must be visible on the physical support in both cameras, have consistent observed colors, cover at least 3% of each exterior image and reduce the mean absolute RGB error by at least three intensity levels on each measured region. The mesh carries zero mass and has contact disabled. Unknown or occluded regions retain their source appearance.

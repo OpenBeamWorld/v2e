@@ -232,7 +232,7 @@ def _apply(inputs, prior, staged):
     return result
 
 
-def reconstruct(inputs: Path, prior: Path, output: Path) -> dict:
+def reconstruct(inputs: Path, prior: Path, output: Path, *, banded_prompt=None) -> dict:
     """Write a supported source-conditioned tool or a byte-identical copy of the original package."""
     inputs, prior, output = (Path(p).resolve() for p in (inputs, prior, output))
     if output.exists():
@@ -244,7 +244,12 @@ def reconstruct(inputs: Path, prior: Path, output: Path) -> dict:
     with TemporaryDirectory(dir=output.parent, prefix=".demo-tool-priors-") as work:
         staged = Path(work) / "submission"
         shutil.copytree(baseline, staged)
-        result = _apply(inputs, prior, staged)
+        if banded_prompt is None:
+            result = _apply(inputs, prior, staged)
+        else:
+            from ._banded_tool import refine_sections
+
+            result = refine_sections(inputs, staged / "scene.xml", banded_prompt)
         if result["state"] == "original":
             shutil.copyfile(baseline / "scene.xml", staged / "scene.xml")
         staged.rename(output)
@@ -255,5 +260,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("inputs", "prior", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--banded-prompt", type=Path, help="Two-view cap and barrel outlines in JSON")
     args = parser.parse_args()
-    print(json.dumps(reconstruct(args.inputs, args.prior, args.output), allow_nan=False))
+    prompt = json.loads(args.banded_prompt.read_bytes()) if args.banded_prompt else None
+    result = reconstruct(args.inputs, args.prior, args.output, banded_prompt=prompt)
+    print(json.dumps(result, allow_nan=False))

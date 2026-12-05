@@ -147,6 +147,60 @@ def test_leaning_candidate_rests_on_observed_receptacle(tmp_path):
     assert found
 
 
+@pytest.mark.parametrize("radii", [(0.01, 0.007), (0.007, 0.01)])
+def test_both_resolved_sections_touch_the_support(radii):
+    from openbeam_v2e.reconstruct._banded_tool import _rings, _supported_sections
+
+    params = np.array([0.5, 0.2, 0.31, 0.0, 0.125, 0.23, *radii])
+    assert not _supported_sections(params, [params.copy()])["shared_radius"]
+    shapes, _ = _rings(params, -0.025)
+    np.testing.assert_allclose([section[:, 2].min() for section in shapes], -0.025)
+    uncertain = params.copy()
+    uncertain[6:8] = radii[::-1]
+    assert _supported_sections(params, [params.copy(), uncertain])["shared_radius"]
+    assert params[6] == params[7] and params[3] == 0
+
+
+def test_prompted_tool_reconstruction_through_public_entry(tmp_path, monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    pytest.importorskip("mujoco")
+    pytest.importorskip("scipy")
+    from openbeam_v2e.reconstruct import _banded_tool as banded
+
+    prior = tmp_path / "prior"
+    tree, _ = fixture(prior)
+    tree.find("worldbody/body/geom").set("name", "support")
+    scene = prior / "submission/scene.xml"
+    tree.write(scene)
+    original = scene.read_bytes()
+    sections, ends = banded._rings([0.47, -0.01, 0.25, 0, 0.13, 0.24, 0.008, 0.008], 0.0)
+    prompt, frames = {}, []
+    for name, view in zip(("ext1", "ext2"), images()):
+        image = np.full((462, 800, 3), 114, np.uint8)
+        outline = {"crop_xywh": [290, 145, 210, 180]}
+        for section, label, color in zip(sections, ("cap", "barrel"), ((26, 26, 26), (203, 206, 221))):
+            points = np.rint(banded._project(section, view["P"])).astype(np.int32)
+            hull = cv2.convexHull(points).reshape(-1, 2)
+            cv2.fillConvexPoly(image, hull, color)
+            outline[label] = (hull - (290, 145)).tolist()
+        prompt[name] = outline
+        frames.append((name, view["P"], view["camera"], (800, 462), [2, 9], [image, image.copy()]))
+    monkeypatch.setattr(banded, "_video_frames", lambda folder, fractions: frames)
+    out = tmp_path / "new"
+    result = tools.reconstruct(tmp_path / "input", prior, out, banded_prompt=prompt)
+    assert result["state"] == "revised" and result["passive"]["passed"]
+    assert all(record["improves"] for record in result["comparison"])
+    np.testing.assert_allclose(result["station_centers_m"], ends, atol=0.005)
+    geoms = ET.parse(out / "scene.xml").findall("worldbody/body[@name='moved']/geom")
+    assert [g.get("name") for g in geoms] == ["moved_cap", "moved_body"]
+    assert all(g.get("density") == "520" and g.get("friction") == ".6 .004 .0002" for g in geoms)
+    assert scene.read_bytes() == original
+    prompt["ext1"]["crop_xywh"][0] = -1
+    with pytest.raises(ValueError, match="Crop"):
+        tools.reconstruct(tmp_path / "input", prior, tmp_path / "bad", banded_prompt=prompt)
+    assert not (tmp_path / "bad").exists()
+
+
 def test_unrelated_object_retains_original_and_refuses_an_existing_output(tmp_path):
     inputs = tmp_path / "inputs"
     inputs.mkdir()
