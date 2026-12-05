@@ -314,10 +314,21 @@ MJCF mass distribution. The USD comparison covers geometry and bulk material
 properties. Measuring how either engine distributes dynamic loads requires a
 separate simulation.
 
-For a textured tetrahedral flex, supply a named material referencing one 2D
-texture with a package-relative image path and a finite UV pair per vertex.
-V2E checks the MJCF references and coordinate count. Comparing the image
-contents or rendered appearance requires a separate visual check.
+To check a diffuse image on a sheet or volume, supply a named MJCF material
+referencing one local 2D PNG and one finite UV pair per vertex. Include
+`surface.png` in the USD package and its SHA-256 in
+`meta.json` under `provenance.diffuse_png_sha256`. V2E compares both image
+digests with the manifest and follows the bound `UsdPreviewSurface` shader
+to its texture and vertex coordinates. The check includes the color space,
+opaque flex tint, repeat wrapping and a separate physics material. The
+expected USD coordinates are `(u, 1-v)`. An MJCF horizontal flip changes
+the first coordinate to `1-u`. A vertical flip changes the second to `v`.
+V2E compares the resulting pairs at USD's single-precision storage accuracy.
+
+Two-file packages continue to measure rest geometry and physical materials.
+The report's `diffuse_image_compared` flag identifies comparisons that also
+checked the authored image bytes and mapping. Evaluating the resulting pixels
+under lighting requires rendering.
 
 The report includes both source file identities, the submitted manifest
 identity and the Pixar and NVIDIA schema versions. It measures authored asset
