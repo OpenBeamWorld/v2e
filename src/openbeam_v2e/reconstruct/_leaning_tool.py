@@ -217,16 +217,20 @@ def _rest(scene):
     if model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_CAPSULE:
         half += model.geom_size[geom, 0]
 
+    mujoco.mj_forward(model, data)
+    # Keep both physical end identities when a near-horizontal rod rocks
+    # through level. Sorting by height at every instant swaps tip and heel.
+    if data.geom_xmat[geom].reshape(3, 3)[2, 2] < 0:
+        half = -half
+
     def endpoints():
-        mujoco.mj_forward(model, data)
         axis = data.geom_xmat[geom].reshape(3, 3)[:, 2] * half
-        if axis[2] < 0:
-            axis *= -1
         return np.vstack((data.geom_xpos[geom] - axis, data.geom_xpos[geom] + axis))
 
     first = endpoints()
     for _ in range(int(1.15 / model.opt.timestep)):
         mujoco.mj_step(model, data)
+    mujoco.mj_forward(model, data)
     last = endpoints()
     if not np.isfinite(last).all() or not np.isfinite(data.qvel).all() or any(w.number for w in data.warning):
         raise ValueError("Invalid passive tool dynamics")

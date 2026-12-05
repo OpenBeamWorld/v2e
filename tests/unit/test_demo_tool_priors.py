@@ -291,6 +291,24 @@ def test_leaning_marker_inside_observed_holder(tmp_path, monkeypatch):
         tools.reconstruct(inputs, prior, tmp_path / "conflicting", banded_prompt={}, leaning_prompt=prompt)
 
 
+def test_level_rod_preserves_endpoint_identity_while_settling(tmp_path):
+    pytest.importorskip("mujoco")
+    from openbeam_v2e.reconstruct._leaning_tool import _rest
+
+    scene = tmp_path / "inclined.xml"
+    scene.write_text(
+        '<mujoco><compiler angle="radian"/><worldbody>'
+        '<geom name="source_base" type="box" size=".16 .16 .01" pos="0 0 -.01" euler="0 .01 0"/>'
+        '<body name="moved" pos="0 0 .008"><freejoint/>'
+        '<geom type="cylinder" name="moved_body" size=".007" fromto="-.06 0 -.00005 .06 0 .00005"/>'
+        '</body></worldbody></mujoco>'
+    )
+    check = _rest(scene)
+    heel, tip = check["endpoints_m"]
+    assert heel[0] < tip[0] and heel[2] > tip[2]
+    assert check["passed"] and check["drift_m"] < 0.003
+
+
 def test_unrelated_object_retains_original_and_refuses_an_existing_output(tmp_path):
     inputs = tmp_path / "inputs"
     inputs.mkdir()
