@@ -136,7 +136,7 @@ class TissueActions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 suite.volume_integrity(shape, source, measured)
 
-    def capture_grasp(self, *, signed_volume=False):
+    def capture_grasp(self, *, signed_volume=False, declare_rest=False):
         """An analytic uniformly compressed cube assembled entirely inside the offline test."""
         asset = self.root / "assets/layered"
         case = self.root / "cases/layered-squeeze"
@@ -155,6 +155,8 @@ class TissueActions(unittest.TestCase):
             z.writestr("vehicles/so101/so101.jbeam",json.dumps({"so101":{
                 "triangles":[["id1:","id2:","id3:"], *sides.values()]}}))
             material = {"shape_xyz":[1,1,1]}
+            if declare_rest:
+                material["rest_nodes_m"] = [rest[f"f{x}{y}{z}"] for z, y, x in itertools.product(range(2), repeat=3)]
             if signed_volume:
                 material["signed_volume_guard"] = True
                 z.writestr("vehicles/so101_foam/lua/tissue_volume.lua", "return {}")
@@ -186,8 +188,19 @@ class TissueActions(unittest.TestCase):
             else:
                 raw.update(initial_clock=state, initial_object=body)
         path = case / "grasp-report.json"
+        if declare_rest:
+            raw["source_nodes_m"] = rest
         path.write_text(json.dumps(raw))
         return raw, path
+
+    def test_grasp_binds_declared_rest_geometry_to_the_recording(self):
+        raw, path = self.capture_grasp(declare_rest=True)
+        self.assertTrue(suite.score_tissue_actions(self.root)["passed"])
+        raw["source_nodes_m"]["f100"] = [.049, 0., 0.]
+        path.write_text(json.dumps(raw))
+        item = suite.score_tissue_actions(self.root)["cases"]["layered-squeeze"]
+        self.assertEqual(item["status"], "unmeasured")
+        self.assertIn("recorded rest nodes", item["reason"])
 
     def test_signed_volume_crossing_between_recorded_poses_is_a_physical_rejection(self):
         _, path = self.capture_grasp(signed_volume=True)

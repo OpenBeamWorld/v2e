@@ -69,7 +69,7 @@ def _tet_volumes(corners):
 
 
 class _Lattice:
-    def __init__(self, shape, density, rest):
+    def __init__(self, shape, density, rest, *, shaped=False):
         check(len(shape) == 3 and all(type(v) is int and 1 <= v <= 9 for v in shape), "invalid tissue lattice shape")
         check(len(density) == 3 and all(type(v) is int and 1 <= v <= 6 for v in density), "invalid splat density")
         self.cells = [(x, y, z) for z in range(shape[2]) for y in range(shape[1]) for x in range(shape[0])]
@@ -79,10 +79,20 @@ class _Lattice:
         check(set(self.names) == {n for cell in self.cell_names for n in cell}, "rest lattice nodes disagree")
         self.ids = np.array([[index[n] for n in cell] for cell in self.cell_names])
         reference = self.corners(rest)
-        self.widths = reference[:, -1] - reference[:, 0]
-        check((self.widths > 0).all() and np.allclose(reference, reference[:, :1] + CORNERS * self.widths[:, None],
-              atol=1e-10, rtol=0), "source mesh must be a rectilinear lattice")
+        if shaped:
+            # read_material binds these corners to the rounded declaration
+            # and verifies all six signed tetrahedra. Each column of J is
+            # the tangent to one material axis at the centre of the cell.
+            gradient = _gradient_weights(np.full((1, 3), .5))[0]
+            jacobians = np.einsum("aj,cak->ckj", gradient, reference)
+            self.widths = np.linalg.norm(jacobians, axis=1)
+            check(np.isfinite(self.widths).all() and (self.widths > 0).all(), "invalid shaped cell widths")
+        else:
+            self.widths = reference[:, -1] - reference[:, 0]
+            check((self.widths > 0).all() and np.allclose(reference, reference[:, :1] + CORNERS * self.widths[:, None],
+                  atol=1e-10, rtol=0), "source mesh must be a rectilinear lattice")
         self.volumes = _tet_volumes(reference)
+        check(np.isfinite(self.volumes).all() and (self.volumes != 0).all(), "invalid rest tetrahedra")
         sites = np.array(list(itertools.product(*[(np.arange(n) + .5) / n for n in density])))
         self.weights = _weights(sites)
         self.derivatives = _gradient_weights(sites) / (np.sqrt(12.) * np.asarray(density))
@@ -143,7 +153,8 @@ def score_tissue_splats(run: Path, package: Path, observation: Path) -> dict:
               manifest["physics_step_s"] == raw["physics_step_s"] == .0005 and
               manifest["capture_hz"] == raw["control_hz"] == 20, "sampling or source lattice disagrees")
         density = [manifest["samples_per_cell_axis"]] * 3 if manifest["schema"].endswith("/1") else manifest["samples_per_cell_xyz"]
-        lattice = _Lattice(material["shape_xyz"], density, raw["source_nodes_m"])
+        shaped = "rest_nodes_m" in material
+        lattice = _Lattice(material["shape_xyz"], density, raw["source_nodes_m"], shaped=shaped)
         # Check the original binding and irreversible break counters over the complete source run.
         fracture_history(raw, asset)
         indices = [count(f["index"]) for f in manifest["frames"]]
@@ -194,6 +205,7 @@ def score_tissue_splats(run: Path, package: Path, observation: Path) -> dict:
     return {"schema": "v2e.tissue-splats/1", "profile": "tissue-splats", "status": "failed" if failed else "passed" if centres else "unmeasured",
             "scope": "numerical render fidelity to recorded native tissue geometry", "package_sha256": asset["package_sha256"],
             "grasp_report_sha256": manifest["grasp_report_sha256"], "manifest_sha256": digest(manifest_path), "material_map_sha256": material_hash,
+            "explicit_rest_nodes_verified": shaped,
             "source_samples": len(samples), "exported_frames": len(rows), "splats_compared": sum(v["splats"] for v in rows),
             "max_centre_error_m": max(centres, default=None), "max_relative_covariance_error": max(covariances, default=None),
             "tolerances": {"centre_m": CENTRE_TOLERANCE_M, "relative_covariance": COVARIANCE_TOLERANCE}, "frames": rows}

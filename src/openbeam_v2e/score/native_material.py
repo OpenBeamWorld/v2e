@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import hashlib
+import itertools
 import math
 from pathlib import Path
 import re
@@ -47,6 +48,49 @@ def _rows(part, section, header):
             raise ValueError(f"invalid native {section} row")
 
 
+def _check_rest_nodes(material, nodes):
+    """Check the named lattice at the native writer's five decimal places."""
+    shape, points = material.get("shape_xyz"), material["rest_nodes_m"]
+    if (not isinstance(shape, list) or len(shape) != 3
+            or any(type(n) is not int or not 1 <= n <= 9 for n in shape)):
+        raise ValueError("invalid tissue lattice shape")
+    nx, ny, nz = shape
+    count = (nx + 1) * (ny + 1) * (nz + 1)
+    if not isinstance(points, list) or len(points) != count or len(nodes) != count:
+        raise ValueError("rest_nodes_m needs one local XYZ triple per lattice node")
+    names = (f"f{x}{y}{z}" for z in range(nz + 1) for y in range(ny + 1) for x in range(nx + 1))
+    grid = []
+    for name, p in zip(names, points):
+        if (not isinstance(p, list) or len(p) != 3
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in p)):
+            raise ValueError("rest_nodes_m requires finite XYZ coordinates")
+        rounded = [round(v, 5) for v in p]
+        if rounded != nodes.get(name):
+            raise ValueError(f"rest_nodes_m differs from native node {name}")
+        # Integer units of 10 micrometres keep coplanar corners exactly coplanar.
+        try:
+            grid.append(tuple(round(v * 100_000) for v in rounded))
+        except OverflowError as exc:
+            raise ValueError("rest_nodes_m exceeds native coordinate precision") from exc
+    strides = (1, nx + 1, (nx + 1) * (ny + 1))
+    for x, y, z in itertools.product(range(nx), range(ny), range(nz)):
+        # Each walk along the body diagonal spans one tetrahedron. Ordering
+        # its directed edges by axis gives a positive reference orientation.
+        for order in itertools.permutations(range(3)):
+            i = x + y * strides[1] + z * strides[2]
+            edges = [None] * 3
+            for axis in order:
+                j = i + strides[axis]
+                edges[axis] = [b - a for a, b in zip(grid[i], grid[j])]
+                i = j
+            a, b, c = edges
+            determinant = (a[0] * (b[1] * c[2] - b[2] * c[1])
+                           + a[1] * (b[2] * c[0] - b[0] * c[2])
+                           + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            if determinant <= 0:
+                raise ValueError("rest_nodes_m requires positive native tetrahedral volumes")
+
+
 def read_material(package: Path, objects: Path | None = None, *, expected_body: str | None = None,
                   for_native_run: bool = False) -> dict:
     """Validate identity and free connectivity. Disconnected fixed camera mounts carry no material."""
@@ -72,6 +116,10 @@ def read_material(package: Path, objects: Path | None = None, *, expected_body: 
                 if expected_body is not None and body != expected_body:
                     raise ValueError("manifest actor differs from the native trial's expected body")
                 document = _member(archive, f"vehicles/{body}/{body}.jbeam")
+                material_path = f"vehicles/{body}/tissue_material.json"
+                material = {}
+                if body == "so101_foam" and material_path in archive.namelist():
+                    material = _member(archive, material_path)
         except BadZipFile as exc:
             raise ValueError("invalid native package ZIP") from exc
     part = document.get(body) if isinstance(document, dict) else None
@@ -90,6 +138,8 @@ def read_material(package: Path, objects: Path | None = None, *, expected_body: 
             masses[name], free[name] = mass, xyz
     if len(free) < 3:
         raise ValueError("a material surface needs three or more free nodes")
+    if isinstance(material, dict) and "rest_nodes_m" in material:
+        _check_rest_nodes(material, free)
     graph, links, beam_count = defaultdict(set), [], 0
     for (a, b), _ in _rows(part, "beams", ["id1:", "id2:"]):
         if (not isinstance(a, str) or not isinstance(b, str) or a not in positions or b not in positions

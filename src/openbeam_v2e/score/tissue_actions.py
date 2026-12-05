@@ -227,7 +227,11 @@ def grasp_result(raw, case, asset, archive, *, readiness_grip=None):
     samples = raw["samples"]
     check([r["phase"] for r in samples] == [p for p, n in phases for _ in range(n)], "incomplete action schedule")
     with ZipFile(archive) as z:
-        shape = member(z, "vehicles/so101_foam/tissue_material.json")["shape_xyz"]
+        material = member(z, "vehicles/so101_foam/tissue_material.json")
+        shape = material["shape_xyz"]
+        if "rest_nodes_m" in material:
+            check(raw.get("source_nodes_m") == asset["nodes"], "recorded rest nodes differ from the material package")
+            points(raw["source_nodes_m"], set(asset["nodes"]))
         arm = member(z, "vehicles/so101/so101.jbeam")["so101"]
     tris = [tri for tri in arm["triangles"][1:] if isinstance(tri, list)]
     pads = [{n for t in tris if len(t) == 3 and all(n.startswith(prefix) for n in t) for n in t}

@@ -16,7 +16,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def make_case(folder, *, density=(2, 1, 1), hidden=False, broken=0):
+def make_case(folder, *, density=(2, 1, 1), hidden=False, broken=0, shaped=False, declare=True):
     export = folder / "splats"
     export.mkdir()
     source = folder / "grasp.json"
@@ -28,12 +28,20 @@ def make_case(folder, *, density=(2, 1, 1), hidden=False, broken=0):
     rotation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
     translation = np.array([.15, -.05, .3])
     observed = {n: (rotation @ p + translation).tolist() for n, p in rest.items()}
+    spec = {"shape_xyz": [1, 1, 1]}
+    if shaped:
+        # Non-affine rest shape. The recorded frame relaxes to the independently
+        # calculated rectangular shape used to construct the PLY below.
+        rest["f111"][0] = .026
+        if declare:
+            spec["rest_nodes_m"] = [list(rest[f"f{x}{y}{z}"]) for z, y, x in xyz]
+            spec["rest_nodes_m"][-1][0] = .026004  # rounds to the authored 26 mm
     edges = [[na, nb] for (ia, na), (ib, nb) in itertools.combinations(zip(xyz, names), 2)
              if sum(abs(x-y) for x, y in zip(ia, ib)) == 1]
     part = {"slotType": "main", "nodes": [["id", "posX", "posY", "posZ"], {"nodeWeight": .01},
                                           *[[name, *p] for name, p in rest.items()]],
             "beams": [["id1:", "id2:"], *edges], "triangles": [["id1:", "id2:", "id3:"], ["f000", "f100", "f010"]]}
-    material = json.dumps({"shape_xyz": [1, 1, 1]}).encode()
+    material = json.dumps(spec).encode()
     material_hash = hashlib.sha256(material).hexdigest()
     with ZipFile(package, "w") as archive:
         archive.writestr("vehicles/so101_foam/tissue_material.json", material)
@@ -81,6 +89,48 @@ def test_affine_cell_on_ordinary_score_path(tmp_path, version):
     assert json.loads(output.read_bytes()) == result
     assert result["status"] == "passed" and result["max_centre_error_m"] < 2e-8
     assert result["max_relative_covariance_error"] < 5e-7
+    assert not result["explicit_rest_nodes_verified"]
+
+
+def test_shaped_cell_uses_named_vertices_and_centre_tangents(tmp_path):
+    from openbeam_v2e.score.tissue_splats import _Lattice
+
+    run, args = make_case(tmp_path, shaped=True)
+    result = score_run(run, **args)
+    assert result["status"] == "passed" and result["explicit_rest_nodes_verified"]
+    points = json.loads(args["grasp_report"].read_bytes())["source_nodes_m"]
+    lattice = _Lattice([1, 1, 1], [2, 1, 1], points, shaped=True)
+    np.testing.assert_allclose(lattice.widths[0], [.0215, np.hypot(.03, .0015), np.hypot(.04, .0015)])
+
+
+def test_unregistered_warp_still_fails_rectilinear_check(tmp_path):
+    run, args = make_case(tmp_path, shaped=True, declare=False)
+    with pytest.raises(ValueError, match="rectilinear"):
+        score_run(run, **args)
+
+
+@pytest.mark.parametrize("invalid", ["missing", "count", "reordered", "nonfinite", "bool", "collapsed", "inverted"])
+def test_invalid_explicit_rest_declarations_rejected(tmp_path, invalid):
+    from openbeam_v2e.score.native_material import _check_rest_nodes
+
+    _, args = make_case(tmp_path, shaped=True)
+    nodes = json.loads(args["grasp_report"].read_bytes())["source_nodes_m"]
+    with ZipFile(args["benchmark_data"]) as archive:
+        spec = json.loads(archive.read("vehicles/so101_foam/tissue_material.json"))
+    xyz = spec["rest_nodes_m"]
+    if invalid == "missing":
+        spec["rest_nodes_m"] = None
+    elif invalid == "count":
+        xyz.pop()
+    elif invalid == "reordered":
+        xyz[1], xyz[4] = xyz[4], xyz[1]
+    elif invalid in ("nonfinite", "bool"):
+        xyz[0][0] = float("inf") if invalid == "nonfinite" else False
+    else:
+        xyz[-1][2] = .000004 if invalid == "collapsed" else -.01
+        nodes["f111"][2] = round(xyz[-1][2], 5)
+    with pytest.raises(ValueError, match="rest_nodes_m"):
+        _check_rest_nodes(spec, nodes)
 
 
 @pytest.mark.parametrize(("field", "metric"), [(0, "max_centre_error_m"), (11, "max_relative_covariance_error")])
@@ -119,8 +169,9 @@ def test_declared_sample_must_belong_to_original_clock(tmp_path):
         score_run(run, **args)
 
 
-def test_visible_inverted_tetrahedron_with_positive_whole_cell_certificate(tmp_path):
-    run, args = make_case(tmp_path)
+@pytest.mark.parametrize("shaped", [False, True])
+def test_visible_inverted_tetrahedron_with_positive_whole_cell_certificate(tmp_path, shaped):
+    run, args = make_case(tmp_path, shaped=shaped)
     source = args["grasp_report"]
     original = json.loads(source.read_bytes())
     # For this synthetic cell, the lowest tensor Bernstein coefficient is +0.368,

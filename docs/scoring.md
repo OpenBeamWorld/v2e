@@ -349,6 +349,17 @@ metres with trilinear interpolation of the eight recorded nodes. The shape check
 quaternion and log standard deviations and compares the full covariance matrix against the
 deformation of a uniform material subcell.
 
+An optional `rest_nodes_m` array alongside `shape_xyz` describes a shaped
+specimen. Supply one local XYZ triple in metres for each lattice corner,
+with X varying fastest, then Y, then Z. The package reader checks each named
+node against its declared position after rounding to five decimal places.
+All six tetrahedra of each rounded cell must have positive oriented volumes.
+The grasp and Gaussian checks also bind the recording to those rest nodes.
+For shaped cells the Gaussian orientation check normalizes the Jacobian by
+the length of each rest-axis tangent at the cell centre. Without the array,
+the Gaussian check requires a rectilinear rest lattice. The score reports
+`explicit_rest_nodes_verified` when it checked the declared geometry.
+
 Each frame lists any visible cell that should have been withheld and any safe cell that was
 omitted. The independent check covers localized and unlocalized fractures, the sign of the six
 material tetrahedra and a whole-cell orientation certificate. A pass requires agreement on
