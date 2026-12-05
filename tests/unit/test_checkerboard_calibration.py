@@ -57,6 +57,35 @@ def test_known_intrinsics_and_occlusion():
     assert result.camera.intrinsics.f == truth.intrinsics.f
 
 
+def test_cropped_pattern_uses_visible_borders_to_fix_the_metric_origin():
+    truth, image = photographed_board([-.065, -.445, .56])
+    height = 315
+    inputs = CalibrationInputs(
+        720, height, image=image[:height], ground_z=.12,
+        intrinsics=Intrinsics(720, height, 610., 360., 280.),
+    )
+    strict = create("camera_calibration", "opencv.checkerboard", square_m=.032)
+    with pytest.raises(ValueError, match="extent"):
+        strict.calibrate(inputs)
+    partial = create("camera_calibration", "opencv.checkerboard", square_m=.032,
+                     allow_partial=True)
+    camera = partial.calibrate(inputs).camera
+    np.testing.assert_allclose(camera.centre, truth.centre, atol=.006)
+    unseen = np.array([[.02, -.05, .16], [-.03, .06, .22]])
+    np.testing.assert_allclose(camera.project(unseen)[0], truth.project(unseen)[0], atol=2)
+
+
+def test_excluded_edges_cannot_disambiguate_a_shifted_grid():
+    truth, image = photographed_board([0., -.445, .56])
+    exclude = np.abs(np.indices(image.shape[:2])[0] - 280) > 67
+    inputs = CalibrationInputs(720, 560, image=image, intrinsics=truth.intrinsics,
+                               ground_z=.12, exclude_mask=exclude)
+    partial = create("camera_calibration", "opencv.checkerboard", square_m=.032,
+                     allow_partial=True)
+    with pytest.raises(ValueError, match="ambiguous"):
+        partial.calibrate(inputs)
+
+
 def test_require_scale_distinct_axes_and_board_evidence():
     for params in ({}, {"square_m": float("nan")}, {"square_m": .02, "columns": 9}):
         with pytest.raises(ValueError):

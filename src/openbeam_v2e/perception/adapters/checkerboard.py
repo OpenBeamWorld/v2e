@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import numpy as np
 
 from openbeam_v2e.perception.interfaces import CalibrationInputs, CameraCalibrator
@@ -82,23 +84,78 @@ def _lattice(centres, seed, basis, dimensions):
             return None
         transform, _ = cv2.findHomography(sites.astype(float), used, 0)
     spans = np.ptp(sites, axis=0) + 1
-    if set(spans) != set(dimensions) or transform is None:
+    if np.any(np.sort(spans) > np.sort(dimensions)) or transform is None:
         return None
     residual = float(np.mean((_project(sites, transform) - used) ** 2))
-    return len(used), -residual, sites[:, [list(spans).index(n) for n in dimensions]], used
+    return len(used), -residual, sites - sites.min(axis=0), used
 
 
-def _correspondences(gray, columns, rows):
+def _colour_evidence(gray, mask, transform, cells):
+    # Sample the interior of a cell. Excluded and off-camera pixels contribute
+    # zero evidence, so an invisible edge cannot resolve the board orientation.
+    offsets = np.asarray(list(product((-.23, 0., .23), repeat=2)))
+    samples = (cells[:, None, :] + offsets).reshape(-1, 2)
+    xy = np.rint(_project(samples, transform))
+    visible = np.all((xy >= 0) & (xy < gray.shape[::-1]), axis=1)
+    x, y = xy[visible].astype(int).T
+    tone = gray[y, x]
+    votes = (tone < 95).astype(float) - (tone > 130)
+    if mask is not None:
+        votes[mask[y, x]] = 0.
+    evidence = np.zeros(len(xy))
+    evidence[visible] = votes
+    return evidence.reshape(len(cells), len(offsets)).mean(axis=1)
+
+
+def _partial_sites(gray, mask, sites, observed, dimensions):
+    """Locate the origin and longer axis using visible pattern boundaries."""
+    if len(sites) < max(18, .2 * dimensions[0] * dimensions[1]):
+        raise ValueError("Too few observed dark cells to establish the board extent")
+    span = sites.max(axis=0) + 1
+    placements = []
+    for order in ([0, 1], [1, 0]):
+        size = np.asarray(dimensions)[order]
+        for dx, dy in np.ndindex(tuple(np.maximum(0, size - span + 1))):
+            placements.append((order, np.array([dx, dy]), size))
+    lower = np.min([-shift for _, shift, _ in placements], axis=0)
+    upper = np.max([size - shift for _, shift, size in placements], axis=0)
+    cells = np.indices(upper - lower).reshape(2, -1).T + lower
+    cells = cells[cells.sum(axis=1) % 2 == sites[0].sum() % 2]
+    evidence = _colour_evidence(gray, mask, homography_dlt(sites, observed), cells)
+    scores = []
+    for _, shift, size in placements:
+        inside = np.all((cells + shift >= 0) & (cells + shift < size), axis=1)
+        scores.append((evidence[inside].sum(), np.count_nonzero(evidence[inside] < -.7)))
+    rank = np.argsort([score for score, conflicts in scores])
+    best, conflicts = scores[rank[-1]]
+    if conflicts > 2 or best - scores[rank[-2]][0] < 2.:
+        raise ValueError("Partial checkerboard extent is ambiguous or conflicts with the image")
+    order, shift, _ = placements[rank[-1]]
+    return (sites + shift)[:, order]
+
+
+def _correspondences(gray, columns, rows, allow_partial=False, mask=None):
     centres, edges = _centres(gray)
-    fit = None
+    dimensions = (columns, rows)
+    full, partial = None, None
     for seed, basis in zip(centres, edges):
-        guess = _lattice(centres, seed, basis, (columns, rows))
-        if guess is not None and (fit is None or guess[:2] > fit[:2]):
-            fit = guess
-    if fit is None:
+        guess = _lattice(centres, seed, basis, dimensions)
+        if guess is None:
+            continue
+        if set(guess[2].max(axis=0) + 1) == set(dimensions):
+            if full is None or guess[:2] > full[:2]:
+                full = guess
+        elif allow_partial and (partial is None or guess[:2] > partial[:2]):
+            partial = guess
+    if full is not None:
+        _, _, sites, observed = full
+        spans = list(sites.max(axis=0) + 1)
+        sites = sites[:, [spans.index(n) for n in dimensions]]
+    elif partial is not None:
+        _, _, sites, observed = partial
+        sites = _partial_sites(gray, mask, sites, observed, dimensions)
+    else:
         raise ValueError("Could not recover the requested checkerboard extent from the image")
-    _, _, sites, observed = fit
-    sites = sites - sites.min(axis=0)
     # An even number of columns and an odd number of rows give the short edges
     # different colours at their corners. This identifies the same X axis in every photo.
     if sites[0].sum() % 2:
@@ -119,14 +176,20 @@ class CheckerboardCalibrator(CameraCalibrator):
     extras = ("checkerboard",)
     summary = "Calibrate from an even-by-odd rectangular checkerboard and its square size in metres."
 
-    def __init__(self, columns: int = 10, rows: int = 9, square_m: float | None = None):
+    def __init__(
+        self, columns: int = 10, rows: int = 9, square_m: float | None = None,
+        *, allow_partial: bool = False,
+    ):
         if type(columns) is not int or type(rows) is not int or columns < 4 or rows < 3:
             raise ValueError("Provide the number of squares across and down the board")
         if columns % 2 or rows % 2 != 1:
             raise ValueError("Use an even number of columns and an odd number of rows to fix orientation")
         if isinstance(square_m, bool) or not isinstance(square_m, (float, int)) or not np.isfinite(square_m) or square_m <= 0:
             raise ValueError("Provide the positive physical checker square side length in square_m")
-        super().__init__(columns=columns, rows=rows, square_m=float(square_m))
+        if type(allow_partial) is not bool:
+            raise ValueError("allow_partial must be a boolean")
+        options = {"allow_partial": True} if allow_partial else {}
+        super().__init__(columns=columns, rows=rows, square_m=float(square_m), **options)
 
     def calibrate(self, inputs: CalibrationInputs) -> CalibrationResult:
         import cv2
@@ -135,12 +198,16 @@ class CheckerboardCalibrator(CameraCalibrator):
         if frame.dtype != np.uint8 or frame.shape != (inputs.height, inputs.width, 3):
             raise ValueError("The checkerboard needs an RGB image at the calibration resolution")
         gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+        mask = None
         if inputs.exclude_mask is not None:
             mask = np.asarray(inputs.exclude_mask, bool)
             if mask.shape != gray.shape:
                 raise ValueError("The exclusion mask must match the checkerboard image")
             gray[mask] = 255
-        xy, image = _correspondences(gray, self.params["columns"], self.params["rows"])
+        xy, image = _correspondences(
+            gray, self.params["columns"], self.params["rows"],
+            self.params.get("allow_partial", False), mask,
+        )
         site = np.rint(xy - xy.min(axis=0)).astype(int)
         train = (2 * site[:, 0] + site[:, 1]) % 5 != 0
         if (~train).sum() < 3 or train.sum() < 8:
