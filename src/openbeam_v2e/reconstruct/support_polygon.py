@@ -46,10 +46,15 @@ def _corners(segments):
     return xy
 
 
-def _view(record):
+def _projection(record):
     p = np.asarray(record["projection"], dtype=float)
     if p.shape != (3, 4) or not np.isfinite(p).all() or np.linalg.matrix_rank(p[:, :3]) != 3:
         raise ValueError("Each support view needs a finite nonsingular 3x4 projection")
+    return p
+
+
+def _view(record):
+    p = _projection(record)
     if record["frame_id"] == record["held_frame_id"]:
         raise ValueError("Training and held edge fragments require distinct frames")
     return p, _corners(record["edges_px"]), _corners(record["held_edges_px"])
@@ -139,6 +144,135 @@ def measure_support_polygon(views):
         "max_corner_disagreement_m": float(corner_delta.max()), "minimum_parallax_deg": float(parallax.min()),
         "training_rms_px": rms, "next_correspondence_rms_px": runner, "source_checks_passed": bool(passed),
     }
+
+
+def trace_support_end(gray, edge_px):
+    """Follow a marked end of a support in one uint8 grayscale frame.
+
+    Requires the demo-workspace extra. Mark both physical corners even when
+    part of the edge is occluded. Returns the fitted segment or None if too
+    little of the marked length follows a consistent intensity transition.
+    """
+    import cv2
+
+    image = np.asarray(gray)
+    edge = np.asarray(edge_px, dtype=float)
+    if image.ndim != 2 or image.dtype != np.uint8:
+        raise ValueError("Expected an 8-bit grayscale frame")
+    if edge.shape != (2, 2) or not np.isfinite(edge).all():
+        raise ValueError("Mark both corners of the visible support end")
+    if np.any(edge < 0) or np.any(edge > np.array(image.shape[::-1]) - 1):
+        raise ValueError("The marked corners must be in the frame")
+    vertical = abs(edge[1, 1] - edge[0, 1]) > abs(edge[1, 0] - edge[0, 0])
+    if vertical:
+        image, edge = image.T, edge[:, ::-1]
+    (x0, y0), (x1, y1) = edge[np.argsort(edge[:, 0])]
+    x = np.arange(int(np.ceil(x0)) + 7, int(np.floor(x1)) - 7)
+    if len(x) < 10:
+        return None
+    # Search six pixels either side. Exclude corner pixels and never wrap
+    # indices around an image boundary or subtract unsigned intensities.
+    seed = np.rint(y0 + (y1 - y0) * (x - x0) / (x1 - x0)).astype(int)
+    y = seed + np.arange(-6, 7)[:, None]
+    if y.min() < 1 or y.max() >= len(image) - 1:
+        return None
+    strength = abs(image[y + 1, x].astype(float) - image[y - 1, x])
+    samples = y[strength.argmax(axis=0), np.arange(len(x))]
+    keep = strength.max(axis=0) >= 32
+    if keep.mean() < .35:
+        return None
+    points = np.column_stack((x[keep], samples[keep])).astype(np.float32)
+    vx, vy, u, v = cv2.fitLine(points, cv2.DIST_HUBER, 0, .0001, .0001).ravel().astype(float)
+    if abs(vx) < 1e-6:
+        return None
+    errors = abs(v + vy / vx * (x - u) - samples)
+    inliers = keep & (errors < 2)
+    if inliers.mean() < .35 or np.ptp(x[inliers]) < .5 * len(x):
+        return None
+    line = np.column_stack((edge[:, 0], v + vy / vx * (edge[:, 0] - u)))
+    if np.any(line[:, 1] < 0) or np.any(line[:, 1] >= len(image)):
+        return None
+    return {"edge_px": (line[:, ::-1] if vertical else line).tolist(),
+            "fraction": float(inliers.mean()), "mean_error_px": float(errors[inliers].mean())}
+
+
+def estimate_support_span(views, *, xy_bounds_m, plane_z_m, axis, plane_error_m=.02, edge_error_px=2.):
+    """Bound the length of a horizontal rectangular support when each camera sees one end.
+
+    Supply its prior [[xmin, ymin], [xmax, ymax]], top height and length axis
+    (0 for X, 1 for Y). Each view supplies id, metric projection and frames.
+    Each frame supplies frame_id and the two corners of that end in edge_px,
+    for example from trace_support_end. Use independent times and confirm
+    visually that the views show opposite ends of the same surface.
+
+    The prior plane and width are assumptions. Only extend the length where
+    all repeats still support it under the given plane and image shifts.
+    Image shifts follow the scan direction perpendicular to the dominant
+    pixel axis. These sensitivity bounds exclude camera calibration error.
+    Inconsistent observations leave the original bounds unchanged.
+    """
+    from .geom import intersect_plane
+
+    bounds = np.array(xy_bounds_m, dtype=float)
+    if bounds.shape != (2, 2) or not np.isfinite(bounds).all() or np.any(bounds[1] <= bounds[0]):
+        raise ValueError("Expected finite ordered XY bounds in metres")
+    if type(axis) is not int or axis not in (0, 1):
+        raise ValueError("Length axis must be 0 or 1")
+    if not np.isfinite([plane_z_m, plane_error_m, edge_error_px]).all() or min(plane_error_m, edge_error_px) < 0:
+        raise ValueError("Expected finite height and nonnegative perturbations")
+    if len(views) != 2 or views[0]["id"] == views[1]["id"]:
+        raise ValueError("Two distinct metric cameras are required")
+    across = 1 - axis
+    width = bounds[1, across] - bounds[0, across]
+    ends, origins = [], []
+    passed = True
+    for view in views:
+        p = _projection(view)
+        inv = np.linalg.inv(p[:, :3])
+        origin = -inv @ p[:, 3]
+        origins.append(origin)
+        frames = view["frames"]
+        if len(frames) < 2 or len({f["frame_id"] for f in frames}) != len(frames):
+            raise ValueError("Each end requires at least two distinct frames")
+        xy = np.array([f["edge_px"] for f in frames], dtype=float)
+        if xy.shape != (len(frames), 2, 2) or not np.isfinite(xy).all():
+            raise ValueError("Expected a finite pair of corners per frame")
+        dominant = np.argmax(abs(xy[0, 1] - xy[0, 0]))
+        reverse = xy[:, 0, dominant] > xy[:, 1, dominant]
+        xy[reverse] = xy[reverse, ::-1]
+        if np.any(np.ptp(xy[:, :, dominant], axis=1) < 5):
+            raise ValueError("Each end needs five pixels of support")
+        spread = float(np.ptp(xy, axis=0).max())
+        extent = []
+        for shift in (0., -edge_error_px, edge_error_px):
+            pixels = np.ones((*xy.shape[:2], 3))
+            pixels[:, :, :2] = xy
+            pixels[:, :, 1 - dominant] += shift
+            rays = pixels @ inv.T
+            for dz in (0., -plane_error_m, plane_error_m):
+                xyz, _ = intersect_plane(origin, rays, offset=plane_z_m + dz)
+                if not np.isfinite(xyz).all():
+                    raise ValueError("An end ray misses the support plane")
+                if not extent:
+                    nominal = xyz
+                extent.append(xyz[:, :, axis])
+        cross = np.sort(nominal[:, :, across], axis=1)
+        aligned = abs(cross - bounds[:, across]).max() <= .22 * width
+        width_ok = abs(np.ptp(cross, axis=1) / width - 1).max() < .22
+        skew_ok = np.ptp(extent[0], axis=1).max() <= .3 * width
+        valid = bool(spread <= 3 and aligned and width_ok and skew_ok)
+        passed &= valid
+        ends.append({"id": view["id"], "valid": valid, "spread_px": spread,
+                     "nominal_m": float(np.median(extent[0])),
+                     "min_m": float(np.min(extent)), "max_m": float(np.max(extent))})
+    if np.linalg.norm(origins[0] - origins[1]) < .0001:
+        raise ValueError("The cameras must have a measurable baseline")
+    lo, hi = sorted(ends, key=lambda e: e["nominal_m"])
+    passed &= bool(lo["max_m"] < bounds[:, axis].mean() < hi["min_m"])
+    if passed:
+        bounds[0, axis] = min(bounds[0, axis], lo["max_m"])
+        bounds[1, axis] = max(bounds[1, axis], hi["min_m"])
+    return {"source_checks_passed": passed, "xy_bounds_m": bounds.tolist(), "ends": ends}
 
 
 def main():
