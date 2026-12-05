@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-from itertools import product
-
 import numpy as np
 
 from openbeam_v2e.perception.interfaces import CalibrationInputs, CameraCalibrator
@@ -91,6 +89,8 @@ def _lattice(centres, seed, basis, dimensions):
 
 
 def _colour_evidence(gray, mask, transform, cells):
+    from itertools import product
+
     # Sample the interior of a cell. Excluded and off-camera pixels contribute
     # zero evidence, so an invisible edge cannot resolve the board orientation.
     offsets = np.asarray(list(product((-.23, 0., .23), repeat=2)))
