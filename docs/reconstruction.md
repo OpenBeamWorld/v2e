@@ -355,6 +355,12 @@ one second of ordinary gravity. An output lacking a stable supported candidate r
 original package. Use the existing `demo_rods` method when independently measured silhouettes
 are required.
 
+## Projecting observed color onto a support surface
+
+The optional `--project-support-appearance` flag projects real video colors onto the existing stationary MuJoCo box named `support`. It fits color at three synchronized times per exterior camera and checks for temporal stability at three more. A final check compares native renders with three independent times excluded from the geometry, appearance fit and stability mask. An admitted patch must be visible on the physical support in both cameras, have consistent observed colors, cover at least 3% of each exterior image and reduce the mean absolute RGB error by at least three intensity levels on each measured region. The mesh carries zero mass and has contact disabled. Unknown or occluded regions retain their source appearance.
+
+Use `project_support(inputs, baseline, output)` from `openbeam_v2e.reconstruct.demo_surface_appearance` to apply the projection directly to an existing submission. The returned evidence includes source frame indices, held-view coverage and the measured change in color error when enough observations are available. On an inconclusive measurement the output preserves the input asset bytes. This requires the `demo-workspace` extra and an available MuJoCo rendering backend.
+
 ## Measuring round containers from video
 
 `openbeam_v2e.reconstruct.round_vessel.measure_round_vessel` estimates the center, base radius, rim radius and height of a cup, mug, bowl or pot. Supply the two calibrated exterior videos, a prior center and exterior dimensions in metres, the supporting plane height, and the observed position of the object at pickup or deposit. Use `role="source"` for a vessel that the action empties and `role="target"` for a vessel that receives an object.

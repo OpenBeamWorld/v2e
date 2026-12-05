@@ -400,6 +400,7 @@ def reconstruct(
     calibrate_materials: bool = False,
     fit_colored_blocks: bool = False,
     measure_pickup_motion: bool = False,
+    project_support_appearance: bool = False,
 ) -> dict:
     """Write the completed, load-tested submission atomically to a new directory."""
     inputs, baseline, output = (Path(p).resolve() for p in (inputs, baseline, output))
@@ -427,6 +428,12 @@ def reconstruct(
             evidence["colored_blocks"] = {"observations": observations, "placement": disposition}
             if disposition["status"] == "revised":
                 candidate = fitted
+        if project_support_appearance:
+            from .demo_surface_appearance import project_support
+
+            colored = Path(scratch) / "observed-support"
+            evidence["support_appearance"] = project_support(inputs, candidate, colored)
+            candidate = colored
         if measure_pickup_motion:
             from .demo_motion import estimate
 
@@ -442,6 +449,7 @@ if __name__ == "__main__":
     parser.add_argument("--calibrate-materials", action="store_true")
     parser.add_argument("--fit-colored-blocks", action="store_true")
     parser.add_argument("--measure-pickup-motion", action="store_true")
+    parser.add_argument("--project-support-appearance", action="store_true")
     args = parser.parse_args()
     print(
         json.dumps(
@@ -452,6 +460,7 @@ if __name__ == "__main__":
                 calibrate_materials=args.calibrate_materials,
                 fit_colored_blocks=args.fit_colored_blocks,
                 measure_pickup_motion=args.measure_pickup_motion,
+                project_support_appearance=args.project_support_appearance,
             )
         )
     )
