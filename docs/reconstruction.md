@@ -386,6 +386,26 @@ volume. For a collision mesh that requires whole cells, thresholding at 0.5
 can change volume and split thin connections. Check connectivity and compare
 the projected collision shape with a held-out image before using the mesh.
 
+## Checking an unscaled block against photographs
+
+With the `checkerboard` extra, use
+`openbeam_v2e.reconstruct.block_outline.verify_cube_shape(rgb_views, centers, half_extents)`
+to test whether an equal-edged solid better explains three uncalibrated views
+than an existing compound of axis-aligned boxes. Supply RGB byte arrays with
+an isolated object against a uniform background. Each outline must resolve
+six edges. Centres and half extents are N × 3 arrays in common units.
+
+Views 0 and 2 estimate one focal length relative to image width, assuming a
+centred perspective camera. Only camera pose is fitted to view 1. The
+comparison centres the old geometry, normalizes its longest span to unit
+length and tests all 24 proper cube rotations in each camera. Acceptance
+requires 96% silhouette intersection over union in every view, at least
+three percentage points of mean improvement, and a held viewing direction
+at least 10° from either fitting view after accounting for symmetry.
+Unusable outlines raise `ValueError`. The returned measurements cover
+shape compatibility and visible colour. Absolute size, mass and concealed
+geometry need separate evidence or explicit assumptions.
+
 ## Estimating a rigid solid's resting pose
 
 When the source leaves orientation undetermined, a compound of occupied
