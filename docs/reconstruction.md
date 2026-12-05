@@ -305,6 +305,39 @@ one position that pans, tilts and zooms, optional lens distortion and noise). Th
 them to check each stage against stated tolerances; the benchmark builds on the same renderer.
 These are self-consistency checks on synthetic footage, not accuracy claims for real video.
 
+## Measuring a hanging sheet from a marker grid
+
+For a nearly flat hanging fabric, image width depends strongly on the viewing
+angle. Fit two homographies from identified point correspondences in the same
+undistorted camera. One maps the orthogonal grid on a horizontal work surface
+to pixels. The other maps the fabric's marker columns and rows to pixels.
+Include the margin outside the last marker when tracing the fabric outline.
+
+```python
+from openbeam_v2e.reconstruct.marked_sheet import measure_marked_sheet
+
+measurement = measure_marked_sheet(
+    worktop_to_pixel,
+    markers_to_pixel,
+    principal_px=(cx, cy),
+    bounds=(left, top, right, bottom),
+)
+aspect = measurement.width_over_height
+```
+
+The bounds use marker index coordinates. The camera model assumes square
+pixels and zero skew. Two finite orthogonal vanishing directions determine
+the focal length for the supplied principal point. The row and column pitches
+can differ on both grids. A direction at infinity leaves the focal length
+unobservable and the function raises `ValueError`.
+
+Check held-out point residuals, angular errors and sensitivity to the principal
+point. Compare `pitch_ratio` across frames with different `obliquity_deg`
+and confirm the boundaries where the full hem is visible. Large
+`axis_error_deg` or `vertical_error_deg` indicate departures from a
+rectangular sheet hanging perpendicular to the worktop. Absolute size,
+thickness and material properties require separate measurements or priors.
+
 ## Measuring a pickup object's 3D axis
 
 Two calibrated exterior cameras can measure the centre, axis, length and radius of a stationary
@@ -367,7 +400,7 @@ Use `project_support(inputs, baseline, output)` from `openbeam_v2e.reconstruct.d
 
 The estimator measures the empty opening at two distinct times in both cameras. It compares the projected rim, bottom and sides with image gradients, checks stationary surface pixels, and checks whether the proposed outline is still visible at the opposite end of the action. Nominal dimensions limit the search. The returned evidence includes the two independent fits, frame indices and per-camera scores. An ambiguous measurement returns `accepted=False`.
 
-`add_round_shell(asset, body, **result["geometry"], material=properties)` builds a fixed open MJCF body from an accepted fit. The base and twenty convex side sections share a wall thickness of 5.5% of the smaller radius, bounded to 1.8–5 mm. This thickness is an engineering prior. The function returns it in metres and preserves the supplied material and contact properties. Once the scene is saved, `check_round_shell(scene, body_name="target", **result["geometry"])` checks that six rays reach the physical floor and eight reach the interior walls. To test the empty opening of a loaded vessel, pass the moved object’s body name as `exclude_body`.
+`add_round_shell(asset, body, **result["geometry"], material=properties)` builds a fixed open MJCF body from an accepted fit. The base and twenty convex side sections share a wall thickness of 5.5% of the smaller radius, bounded to 1.8â€“5 mm. This thickness is an engineering prior. The function returns it in metres and preserves the supplied material and contact properties. Once the scene is saved, `check_round_shell(scene, body_name="target", **result["geometry"])` checks that six rays reach the physical floor and eight reach the interior walls. To test the empty opening of a loaded vessel, pass the moved objectâ€™s body name as `exclude_body`.
 
 ## Recovering open rigid containers
 
