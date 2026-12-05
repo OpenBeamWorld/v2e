@@ -189,10 +189,11 @@ def _rest(scene):
     last = endpoints()
     if not np.isfinite(last).all() or not np.isfinite(data.qvel).all() or any(w.number for w in data.warning):
         raise ValueError("Invalid passive tool dynamics")
-    contacts = set()
+    contacts, dimensions = set(), set()
     for contact in data.contact:
         if geom in contact.geom:
             contacts.update(model.geom(int(g)).name for g in contact.geom if g != geom)
+            dimensions.add(int(contact.dim))
     drift = float(np.max(np.linalg.norm(last - first, axis=1)))
     speed = float(np.linalg.norm(data.cvel[body, 3:]))
     spin = float(np.linalg.norm(data.cvel[body, :3]))
@@ -204,6 +205,7 @@ def _rest(scene):
         "settled_speed_mps": speed,
         "settled_spin_rad_s": spin,
         "contacts": sorted(contacts),
+        "contact_dimensions": sorted(dimensions),
     }
 
 
@@ -273,11 +275,26 @@ def _scene(tree):
     return table, holder, tool, previous
 
 
+def _enable_rolling(holder, tool):
+    """Use the explicitly authored angular friction at contacts on both sides."""
+    from .demo_tool_priors import _values
+
+    geoms = holder.findall("geom") + tool.findall("geom")
+    for geom in geoms:
+        if "friction" not in geom.attrib or np.any(_values(geom, "friction", 3) <= 0):
+            raise ValueError("Rolling contact needs positive sliding, torsional and rolling coefficients")
+    for geom in geoms:
+        geom.set("condim", "6")
+
+
 def refine_holder(inputs, scene, prompt):
     """Refine an extracted marker on the staged scene. Inconclusive checks retain the parent."""
     from .demo_tool_priors import _values
 
     tree = ET.parse(scene)
+    retry = prompt.get("retry_rolling_contact", False)
+    if not isinstance(retry, bool):
+        raise TypeError("retry_rolling_contact must be a boolean")
     table, holder, tool, parent_rim = _scene(tree)
     views = _read_views(inputs, prompt)
     vessel = _fit_holder(views, 1e-7)
@@ -341,6 +358,12 @@ def refine_holder(inputs, scene, prompt):
     tree.write(scene, encoding="utf-8", xml_declaration=True)
     aperture = check_round_shell(scene, body_name="source", exclude_body="moved", **spec)
     after = _rest(scene)
+    if retry and aperture["passed"] and not after["passed"] and 3 in after["contact_dimensions"]:
+        result["before_rolling_contact"] = after
+        _enable_rolling(holder, tool)
+        tree.write(scene, encoding="utf-8", xml_declaration=True)
+        after = _rest(scene)
+        after["passed"] = after["passed"] and 6 in after["contact_dimensions"]
     checks = [_compare(view, parent_rim, before, after, vessel) for view in views]
     result.update(
         endpoints_m=ends.tolist(),

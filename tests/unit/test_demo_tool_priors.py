@@ -244,6 +244,20 @@ def test_leaning_marker_inside_observed_holder(tmp_path, monkeypatch):
     np.testing.assert_allclose(result["endpoints_m"], ends, atol=0.002)
     assert all(c["improves"] for c in result["comparison"])
 
+    candidate = ET.parse(tmp_path / "revised/scene.xml")
+    holder = candidate.find("worldbody/body[@name='source']")
+    moved = candidate.find("worldbody/body[@name='moved']")
+    with pytest.raises(ValueError, match="rolling coefficients"):
+        lean._enable_rolling(holder, moved)
+    assert "condim" not in moved.find("geom").attrib
+    for geom in holder.findall("geom"):
+        geom.set("friction", ".6 .004 .0002")
+    lean._enable_rolling(holder, moved)
+    candidate.write(tmp_path / "rolling.xml")
+    check = lean._rest(tmp_path / "rolling.xml")
+    assert check["contact_dimensions"] == [6] and check["passed"]
+    assert moved.find("geom").get("friction") == ".6 .004 .0002"
+
     # An untrackable camera cannot independently confirm the initial pose.
     frames[1][-1][1] = np.zeros_like(image)
     result = tools.reconstruct(inputs, prior, tmp_path / "uncertain", leaning_prompt=prompt)

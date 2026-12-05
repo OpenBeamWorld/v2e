@@ -472,6 +472,15 @@ more than one pixel. A gravity check limits endpoint drift to 20 mm.
 On uncertain geometry, unstable support or lost tracks, the output retains
 the original submission.
 
+If a slender tool keeps rolling, set the top-level `retry_rolling_contact`
+to `true`. When the initial gravity check fails with three-dimensional
+contact, the model can retry with six-dimensional contacts on the tool
+and holder. This activates the existing torsional and rolling friction
+coefficients. Both bodies need three positive, explicit friction values.
+The report includes the observed contact dimensions, drift and spin from
+both attempts. The second attempt still needs to pass the physical and
+image checks.
+
 ## Projecting observed color onto a support surface
 
 The optional `--project-support-appearance` flag projects real video colors onto the existing stationary MuJoCo box named `support`. It fits color at three synchronized times per exterior camera and checks for temporal stability at three more. A final check compares native renders with three independent times excluded from the geometry, appearance fit and stability mask. An admitted patch must be visible on the physical support in both cameras, have consistent observed colors, cover at least 3% of each exterior image and reduce the mean absolute RGB error by at least three intensity levels on each measured region. The mesh carries zero mass and has contact disabled. Unknown or occluded regions retain their source appearance.
