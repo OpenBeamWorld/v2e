@@ -13,6 +13,7 @@ from .robosimready_files import submission_inventory
 
 COMPONENTS = ("held_out_wrist", "given_scene", "moved_region", "target_region")
 MEASURES = (*COMPONENTS, "interaction")
+_CHECK_ORDER = ("contact_points", "free_space", "replay_outcome")
 # Canonical {repository-relative Python source path: SHA-256 of its Git bytes}, 103 files at 7f2aa14.
 PUBLIC_DEMO_SOURCE_SHA256 = "2b5cca58e0886122c925b869f413a74068f6e8429b6d969ed48dc89305e644d4"
 
@@ -163,7 +164,86 @@ def public_demo_item(report, row, *, report_path, report_sha256):
             scores, empty = _appearance(report.get("static", {}))
             values.update(scores, interaction=float(row["measurements"]["replay_passed"]))
             evidence["zero_credit_missing_ssim"] = empty
-    return {"public_demo_evidence": evidence, "public_demo_measures": values}
+    result = {"public_demo_evidence": evidence, "public_demo_measures": values}
+    if (evidence["source_bound"] and report["status"] == "scored"
+            and row.get("replay_checks") == {"contact_points": False, "free_space": True, "replay_outcome": True}):
+        result["release_height_diagnostic"] = _release_height(report, row.get("replay_diagnostics", {}))
+    return result
+
+
+def _release_height(report, measures):
+    """Attribute a contact-only failure using the released ray tests and the episode's limits."""
+    protocol = report.get("protocol")
+    if not isinstance(protocol, dict) or jsonio.canonical_sha256(protocol) != report["protocol_sha256"]:
+        return {"status": "unavailable_protocol"}
+    limits = protocol.get("limits")
+    if not isinstance(limits, dict):
+        return {"status": "unavailable_limits"}
+    position, width = limits.get("position_m"), limits.get("width_m")
+    if any(type(x) not in (float, int) or not 0 < x < math.inf for x in (position, width)):
+        return {"status": "unavailable_limits"}
+
+    replay = report.get("dynamic", {}).get("tasks", {}).get("replay", {})
+    over = replay.get("contact_points", {}).get("release_over_target")
+    hit = measures.get("grasp_hit")
+    verdicts = tuple(measures.get(k) for k in ("position_ok", "width_ok", "release_ok"))
+    if any(type(x) is not bool for x in (over, hit, *verdicts)):
+        return {"status": "unavailable_measurements"}
+    if (not hit and any(verdicts[:2])) or (not over and verdicts[2]):
+        return {"status": "inconsistent_measurements"}
+    # No ray intersection legitimately leaves the corresponding distance errors absent.
+    if not over or not hit:
+        return {"status": "other_contact_failure"}
+    p, w, xy, z = (measures.get(k) for k in ("position_error_m", "width_error_m",
+                                             "release_xy_error_m", "release_z_error_m"))
+    if None in (p, w, xy, z):
+        return {"status": "unavailable_measurements"}
+    expected = (p <= position, w <= width, xy <= position and z <= position)
+    if verdicts != expected or all(expected):
+        return {"status": "inconsistent_measurements"}
+    if p > position or w > width or xy > position or z <= position:
+        return {"status": "other_contact_failure"}
+    return {"status": "confirmed", "release_over_target": over,
+            "position_limit_m": position, "width_limit_m": width}
+
+
+def _replay_breakdown(rows, protocols):
+    """Count complete, source-bound verdicts only. A missing verdict has no pass pattern."""
+    patterns = {f"{i:03b}": 0 for i in range(8)}
+    excluded = dict.fromkeys(("missing_report", "unverified", "evaluator_error",
+                              "reconstruction_failure", "unavailable_checks"), 0)
+    height_only = {"confirmed_z_errors_m": {}, "other_contact_failures": 0, "unavailable": {}}
+    for item in protocols:
+        row = rows.get(item)
+        if row is None:
+            excluded["missing_report"] += 1
+        elif not row["public_demo_evidence"]["source_bound"]:
+            excluded["unverified"] += 1
+        elif row.get("evaluator_error"):
+            excluded["evaluator_error"] += 1
+        elif row.get("reconstruction_failure"):
+            excluded["reconstruction_failure"] += 1
+        else:
+            checks = row.get("replay_checks", {})
+            if any(type(checks.get(k)) is not bool for k in _CHECK_ORDER):
+                excluded["unavailable_checks"] += 1
+                continue
+            pattern = "".join("1" if checks[k] else "0" for k in _CHECK_ORDER)
+            patterns[pattern] += 1
+            if pattern == "011":
+                status = row.get("release_height_diagnostic", {}).get("status", "unavailable_measurements")
+                if status == "confirmed":
+                    height_only["confirmed_z_errors_m"][item] = row["replay_diagnostics"]["release_z_error_m"]
+                elif status == "other_contact_failure":
+                    height_only["other_contact_failures"] += 1
+                else:
+                    height_only["unavailable"][item] = status
+    return {"eligible_items": len(protocols), "measured_items": sum(patterns.values()),
+            "excluded": excluded, "check_order": list(_CHECK_ORDER), "pass_combinations": patterns,
+            "failed_checks": {"exactly_one": sum(n for s, n in patterns.items() if s.count("0") == 1),
+                              "two_or_more": sum(n for s, n in patterns.items() if s.count("0") >= 2),
+                              "all_three": patterns["000"]},
+            "release_height_only": height_only}
 
 
 def public_demo_score(rows, protocols):
@@ -184,6 +264,7 @@ def public_demo_score(rows, protocols):
     interaction = components["interaction"]["score_0_100"]
     complete = appearance is not None and interaction is not None
     return {"complete": complete, "cohort": next(iter(cohorts), None), "components": components,
+            "replay_breakdown": _replay_breakdown(rows, protocols),
             "appearance_0_100": appearance, "interaction_0_100": interaction,
             "demo_track_score_0_100": (appearance + interaction) / 2 if complete else None,
             "required_evaluator_source_sha256": PUBLIC_DEMO_SOURCE_SHA256}

@@ -7,6 +7,7 @@ import pytest
 
 from openbeam_v2e.schema import jsonio
 from openbeam_v2e.score.robosimready_demos import PUBLIC_DEMO_SOURCE_SHA256, public_demo_item, public_demo_score
+from openbeam_v2e.score.robosimready_suite import REPLAY, demo_outcome
 
 
 def example(tmp_path, *, status="scored", passes=True, episode="sample"):
@@ -149,3 +150,97 @@ def test_submission_symlink_is_never_traversed(tmp_path):
         pytest.skip("host prohibits symlinks")
     with pytest.raises(ValueError, match="symbolic link"):
         score(report,row,path)
+
+
+def replay_row(tmp_path, pattern, contact=None, limits=None):
+    report, _, path = example(tmp_path, episode=pattern)
+    checks = {k: bit == "1" for k, bit in zip(REPLAY, pattern)}
+    replay = {key: {"pass": value} for key, value in checks.items()}
+    if contact:
+        replay["contact_points"].update(contact)
+    report["passed"] = all(checks.values())
+    report["dynamic"] = {"tasks": {"replay": replay, "verdict": checks, "passed": report["passed"]}}
+    if limits is not None:
+        report["protocol"] = {"limits": limits}
+        report["protocol_sha256"] = jsonio.canonical_sha256(report["protocol"])
+        receipt_path = path.parent / "demo-evidence.json"
+        receipt = jsonio.load(receipt_path)
+        receipt["protocol_sha256"] = report["protocol_sha256"]
+        jsonio.dump(receipt, receipt_path)
+    row = demo_outcome(report)
+    row.update(score(report, row, path, freeze=True))
+    return row
+
+
+def test_breakdown_counts_only_verified_measured_replays(tmp_path):
+    patterns = [f"{i:03b}" for i in range(8)]
+    rows = {p: replay_row(tmp_path, p) for p in patterns}
+    assert public_demo_score(rows, rows)["interaction_0_100"] == 12.5
+    for status in ("evaluator_error", "no_scene", "scored"):
+        report, row, path = example(tmp_path, status=status, episode=status)
+        rows[status] = dict(row, **score(report, row, path))
+    report, row, path = example(tmp_path, episode="unbound")
+    (path.parent / "demo-evidence.json").unlink()
+    rows["unbound"] = dict(replay_checks=dict.fromkeys(REPLAY, True), **score(report, row, path))
+    result = public_demo_score(rows, [*rows, "absent"])
+    assert result["interaction_0_100"] is None
+    b = result["replay_breakdown"]
+    assert b["check_order"] == list(REPLAY)
+    assert (b["eligible_items"], b["measured_items"]) == (13, 8)
+    assert b["excluded"] == dict(missing_report=1, unverified=1, evaluator_error=1,
+                                 reconstruction_failure=1, unavailable_checks=1)
+    assert b["pass_combinations"] == dict.fromkeys(patterns, 1)
+    assert b["failed_checks"] == dict(exactly_one=3, two_or_more=4, all_three=1)
+    assert b["release_height_only"]["unavailable"] == {"011": "unavailable_protocol"}
+
+
+@pytest.mark.parametrize("changes,expected", [
+    ({}, "confirmed"),
+    ({"release_z_error_m": .02}, "inconsistent_measurements"),
+    ({"release_xy_error_m": .0201}, "other_contact_failure"),
+    ({"width_ok": False, "width_error_m": .0061}, "other_contact_failure"),
+    ({"position_error_m": .0201}, "inconsistent_measurements"),
+    ({"grasp_hit": False}, "inconsistent_measurements"),
+    ({"release_z_error_m": None}, "unavailable_measurements"),
+    ({"release_over_target": None}, "unavailable_measurements"),
+    ({"release_over_target": False, "release_z_error_m": None}, "other_contact_failure"),
+])
+def test_release_height_only_uses_embedded_limits_and_measurements(tmp_path, changes, expected):
+    contact = dict(grasp_hit=True, position_ok=True, width_ok=True, release_over_target=True, release_ok=False,
+                   position_error_m=.02, width_error_m=.006, release_xy_error_m=.02, release_z_error_m=.021)
+    contact.update(changes)
+    row = replay_row(tmp_path, "011", contact, {"position_m": .02, "width_m": .006})
+    result = public_demo_score({"011": row}, ["011"])
+    assert result["demo_track_score_0_100"] == pytest.approx(28.75)
+    assert row["release_height_diagnostic"]["status"] == expected
+    height = result["replay_breakdown"]["release_height_only"]
+    if expected == "confirmed":
+        assert row["release_height_diagnostic"] == dict(status=expected, release_over_target=True,
+                                                        position_limit_m=.02, width_limit_m=.006)
+        assert height["confirmed_z_errors_m"] == {"011": .021}
+    else:
+        assert not height["confirmed_z_errors_m"]
+        if expected == "other_contact_failure":
+            assert height["other_contact_failures"] == 1
+        else:
+            assert height["unavailable"] == {"011": expected}
+
+
+@pytest.mark.parametrize("limits", [{}, {"position_m": True, "width_m": .008},
+                                    {"position_m": .03, "width_m": -1}])
+def test_invalid_limits_never_default_to_paper_values(tmp_path, limits):
+    row = replay_row(tmp_path, "011", limits=limits)
+    assert row["release_height_diagnostic"] == {"status": "unavailable_limits"}
+
+
+def test_unbound_contact_failure_has_no_release_attribution(tmp_path):
+    replay_row(tmp_path, "011", limits={"position_m": .03, "width_m": .008})
+    path = tmp_path / "011" / "report.json"
+    (path.parent / "submission" / "objects.json").write_bytes(b"changed")
+    report = jsonio.load(path)
+    row = demo_outcome(report)
+    row.update(score(report, row, path))
+    assert "release_height_diagnostic" not in row
+    b = public_demo_score({"011": row}, ["011"])["replay_breakdown"]
+    assert b["excluded"]["unverified"] == 1 and b["measured_items"] == 0
+    assert b["release_height_only"] == dict(confirmed_z_errors_m={}, other_contact_failures=0, unavailable={})
