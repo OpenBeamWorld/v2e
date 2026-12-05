@@ -511,6 +511,28 @@ The report includes the observed contact dimensions, drift and spin from
 both attempts. The second attempt still needs to pass the physical and
 image checks.
 
+### Tools in shallow bowls
+
+Set `holder` to `"shallow"` in the `--leaning-prompt` file for a tool lying
+in a bowl or leaning against its rim. In each of `ext1` and `ext2`, supply
+at least six initial `rim` pixels, the initial shaft diameter in `width_px`,
+and two arrays named `initial` and `deposited`. At each time, mark three
+centers along the tool in order from the exposed tip through a visible seam
+to the opposite end. Use the same physical seam at both times. An occluded
+initial heel or deposited tip can be `null` if the other stereo pair shows
+both ends. The initial, check and deposited frames use 2%, 9% and 97.5% of
+the common video interval. `radius_m` and `retry_rolling_contact` also
+apply to this model.
+
+The joint fit shares the tool's diameter, length and seam position across
+both poses. The deposited tool sets the tabletop height. The initial pose
+estimates the elevation of the supporting interior. The hidden bowl floor,
+sloping walls and foot are engineering approximations. The foot can account
+for up to 30 mm of elevation above the table. The model checks fit against
+both cameras, table coverage, sensitivity to camera offsets, the open
+interior and motion under gravity. The report records the two measured
+poses, foot height and held-view comparisons.
+
 ## Projecting observed color onto a support surface
 
 The optional `--project-support-appearance` flag projects real video colors onto the existing stationary MuJoCo box named `support`. It fits color at three synchronized times per exterior camera and checks for temporal stability at three more. A final check compares native renders with three independent times excluded from the geometry, appearance fit and stability mask. An admitted patch must be visible on the physical support in both cameras, have consistent observed colors, cover at least 3% of each exterior image and reduce the mean absolute RGB error by at least three intensity levels on each measured region. The mesh carries zero mass and has contact disabled. Unknown or occluded regions retain their source appearance.

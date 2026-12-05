@@ -309,6 +309,50 @@ def test_level_rod_preserves_endpoint_identity_while_settling(tmp_path):
     assert check["passed"] and check["drift_m"] < 0.003
 
 
+def test_shallow_bowl_uses_deposited_height_and_third_station(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    pytest.importorskip("mujoco")
+    from openbeam_v2e.reconstruct import _leaning_tool as lean
+
+    prior = tmp_path / "prior"
+    tree, _ = fixture(prior, source=True)
+    table = tree.find("worldbody/body")
+    table.set("name", "target")
+    table.find("geom").set("name", "support")
+    table.set("pos", table.find("geom").attrib.pop("pos"))
+    tree.write(prior / "submission/scene.xml")
+    angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    rim = np.column_stack((0.52 + 0.095 * np.cos(angles), 0.04 + 0.095 * np.sin(angles), [0.052] * len(angles)))
+    initial = np.array([[0.46, 0.04, 0.023], [0.50, 0.04, 0.023], [0.58, 0.04, 0.023]])
+    radius = 0.007
+    deposited = initial - [0.03, 0.16, 0.023 - radius]
+    rng = np.random.default_rng(7)
+    prompt, frames = {"holder": "shallow", "radius_m": radius}, []
+    for name, view in zip(("ext1", "ext2"), images()):
+        image = rng.integers(0, 255, (462, 800, 3), np.uint8)
+        p = view["P"]
+        normal = np.cross(initial[2] - initial[0], initial[1] - view["camera"])
+        chord = lean._project(initial[1] + np.array([-radius, radius])[:, None] * normal / np.linalg.norm(normal), p)
+        prompt[name] = {
+            "width_px": float(np.linalg.norm(chord[0] - chord[1])),
+            "initial": lean._project(initial, p).tolist(),
+            "rim": lean._project(rim, p).tolist(),
+            "deposited": lean._project(deposited, p).tolist(),
+        }
+        frames.append((name, p, view["camera"], (800, 462), [0, 2, 25], [image] * 3))
+    monkeypatch.setattr(lean, "_video_frames", lambda inputs, fractions: frames)
+    prompt["ext2"]["initial"][2] = None
+    report = tools.reconstruct(tmp_path / "input", prior, tmp_path / "bowl", leaning_prompt=prompt)
+    assert report["state"] == "revised" and report["passive"]["passed"] and report["aperture"]["passed"]
+    assert report["tabletop_m"] == pytest.approx(0.0, abs=0.001)
+    assert report["foot_height_m"] + report["wall_prior_m"] == pytest.approx(0.016, abs=0.001)
+    np.testing.assert_allclose(report["initial_m"], initial, atol=0.001)
+    prompt["ext1"]["deposited"][0] = None
+    with pytest.raises(ValueError, match="one common time"):
+        tools.reconstruct(tmp_path / "input", prior, tmp_path / "absent", leaning_prompt=prompt)
+    assert not (tmp_path / "absent").exists()
+
+
 def test_unrelated_object_retains_original_and_refuses_an_existing_output(tmp_path):
     inputs = tmp_path / "inputs"
     inputs.mkdir()

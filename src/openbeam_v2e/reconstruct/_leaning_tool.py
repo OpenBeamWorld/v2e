@@ -16,9 +16,19 @@ from .round_vessel import (
 )
 
 
-def _read_views(inputs, prompt):
+def _held_points(images, points):
+    """Track initial, visible landmarks forward and back to reject lost correspondences."""
     import cv2
 
+    a, b = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images[:2]]
+    points = np.asarray(points, np.float32).reshape(-1, 1, 2)
+    q, valid, _ = cv2.calcOpticalFlowPyrLK(a, b, points, None, winSize=(15, 15), maxLevel=2)
+    returned, reverse, _ = cv2.calcOpticalFlowPyrLK(b, a, q, None, winSize=(15, 15), maxLevel=2)
+    ok = (valid.ravel() != 0) & (reverse.ravel() != 0) & (np.max(abs(returned - points), axis=(1, 2)) < 1)
+    return q[:, 0], ok
+
+
+def _read_views(inputs, prompt):
     views = []
     airborne = np.asarray(prompt.get("airborne_fractions", []), dtype=float)
     if airborne.shape != (0,) and (airborne.shape != (2,) or not (0.09 < airborne[0] < airborne[1] < 0.975)):
@@ -52,15 +62,9 @@ def _read_views(inputs, prompt):
             view["trailing"] = trailing
         elif "trailing" in annotation:
             raise ValueError("Supply airborne_fractions for the two trailing section measurements")
-        # Track annotations onto an early validation frame. Backward tracking
-        # rejects features that disappear behind the robot or lose correspondence.
-        a, b = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images[:2]]
-        points = np.vstack((view["marker"], view["rim"])).astype(np.float32).reshape(-1, 1, 2)
-        q, valid, _ = cv2.calcOpticalFlowPyrLK(a, b, points, None, winSize=(15, 15), maxLevel=2)
-        returned, reverse, _ = cv2.calcOpticalFlowPyrLK(b, a, q, None, winSize=(15, 15), maxLevel=2)
-        ok = (valid.ravel() != 0) & (reverse.ravel() != 0) & (np.max(abs(returned - points), axis=(1, 2)) < 1)
-        view["held_marker"] = q[:2, 0] if ok[:2].all() else None
-        view["held_rim"] = q[2:, 0][ok[2:]]
+        q, ok = _held_points(images, np.vstack((view["marker"], view["rim"])))
+        view["held_marker"] = q[:2] if ok[:2].all() else None
+        view["held_rim"] = q[2:][ok[2:]]
         views.append(view)
     if np.linalg.norm(views[0]["origin"] - views[1]["origin"]) < 0.01:
         raise ValueError("The calibrated cameras need a stereo baseline")
@@ -332,6 +336,66 @@ def _enable_rolling(holder, tool):
         geom.set("condim", "6")
 
 
+def _install_holder(tree, scene, spec, ends, radius, retry, foot=0.0):
+    """Seat a rod and open frustum on the table, then test its actual compiled contacts."""
+    from .demo_tool_priors import _values
+
+    table, holder, tool, _ = _scene(tree)
+    position = _values(table, "pos", 3)
+    size = _values(table.find("geom"), "size", 3)
+    result = {}
+
+    def vector(values):
+        return " ".join(format(float(i), ".10g") for i in values)
+
+    material = {
+        k: v
+        for k, v in holder.find("geom").attrib.items()
+        if k in ("rgba", "density", "friction", "solimp", "solref", "priority")
+    }
+    asset = tree.find("asset")
+    if asset is None:
+        asset = ET.SubElement(tree.getroot(), "asset")
+    thickness = add_round_shell(asset, holder, **spec, material=material)
+    if foot > 1e-5:
+        ET.SubElement(
+            holder,
+            "geom",
+            type="cylinder",
+            name="source_foot",
+            size=vector([0.64 * spec["base_radius_m"], foot / 2]),
+            pos=vector([0, 0, -(spec["height_m"] + foot) / 2]),
+            **material,
+        )
+    position[2] = spec["support_z_m"] - foot - size[2]
+    table.set("pos", vector(position))
+    center = ends.mean(axis=0)
+    for key in ("quat", "euler", "axisangle", "xyaxes", "zaxis"):
+        tool.attrib.pop(key, None)
+    tool.set("pos", vector(center))
+    geom = tool.find("geom")
+    geom.set("fromto", vector((ends - center).ravel()))
+    geom.set("size", vector([radius]))
+    geom.set("type", "cylinder")
+    tree.write(scene, encoding="utf-8", xml_declaration=True)
+    aperture = check_round_shell(scene, body_name="source", exclude_body="moved", **spec)
+    after = _rest(scene)
+    if retry and aperture["passed"] and not after["passed"] and 3 in after["contact_dimensions"]:
+        result["before_rolling_contact"] = after
+        _enable_rolling(holder, tool)
+        tree.write(scene, encoding="utf-8", xml_declaration=True)
+        after = _rest(scene)
+        after["passed"] = after["passed"] and 6 in after["contact_dimensions"]
+    result.update(
+        endpoints_m=ends.tolist(),
+        radius_m=float(radius),
+        wall_prior_m=thickness,
+        aperture=aperture,
+        passive=after,
+    )
+    return result
+
+
 def refine_holder(inputs, scene, prompt):
     """Refine an extracted marker on the staged scene. Inconclusive checks retain the parent."""
     from .demo_tool_priors import _values
@@ -340,7 +404,11 @@ def refine_holder(inputs, scene, prompt):
     retry = prompt.get("retry_rolling_contact", False)
     if not isinstance(retry, bool):
         raise TypeError("retry_rolling_contact must be a boolean")
-    table, holder, tool, parent_rim = _scene(tree)
+    if prompt.get("holder") == "shallow":
+        from ._shallow_tool import refine_bowl
+
+        return refine_bowl(inputs, tree, scene, prompt, retry)
+    table, _, _, parent_rim = _scene(tree)
     views = _read_views(inputs, prompt)
     radius = float(prompt.get("radius_m", 0.0075))
     if not 0.0035 <= radius <= 0.013:
@@ -390,44 +458,10 @@ def refine_holder(inputs, scene, prompt):
     params, ends = _fit_rod(views, vessel, np.mean(lengths), radius)
     before = _rest(scene)
 
-    def vector(values):
-        return " ".join(format(float(i), ".10g") for i in values)
-
-    material = {
-        k: v
-        for k, v in holder.find("geom").attrib.items()
-        if k in ("rgba", "density", "friction", "solimp", "solref", "priority")
-    }
-    asset = tree.find("asset")
-    if asset is None:
-        asset = ET.SubElement(tree.getroot(), "asset")
-    thickness = add_round_shell(asset, holder, **spec, material=material)
-    position[2] = z - size[2]
-    table.set("pos", vector(position))
-    center = ends.mean(axis=0)
-    for key in ("quat", "euler", "axisangle", "xyaxes", "zaxis"):
-        tool.attrib.pop(key, None)
-    tool.set("pos", vector(center))
-    geom = tool.find("geom")
-    geom.set("fromto", vector((ends - center).ravel()))
-    geom.set("size", vector([params[4]]))
-    geom.set("type", "cylinder")
-    tree.write(scene, encoding="utf-8", xml_declaration=True)
-    aperture = check_round_shell(scene, body_name="source", exclude_body="moved", **spec)
-    after = _rest(scene)
-    if retry and aperture["passed"] and not after["passed"] and 3 in after["contact_dimensions"]:
-        result["before_rolling_contact"] = after
-        _enable_rolling(holder, tool)
-        tree.write(scene, encoding="utf-8", xml_declaration=True)
-        after = _rest(scene)
-        after["passed"] = after["passed"] and 6 in after["contact_dimensions"]
+    result.update(_install_holder(tree, scene, spec, ends, params[4], retry))
+    after, aperture = result["passive"], result["aperture"]
     checks = [_compare(view, parent_rim, before, after, vessel) for view in views]
     result.update(
-        endpoints_m=ends.tolist(),
-        radius_m=float(params[4]),
-        wall_prior_m=thickness,
-        aperture=aperture,
-        passive=after,
         comparison=checks,
         reason="insufficient held image improvement or unstable initial pose",
     )

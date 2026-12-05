@@ -268,7 +268,7 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     prompts = parser.add_mutually_exclusive_group()
     prompts.add_argument("--banded-prompt", type=Path, help="Two-view cap and barrel outlines in JSON")
-    prompts.add_argument("--leaning-prompt", type=Path, help="Two-view mug and tool landmarks in JSON")
+    prompts.add_argument("--leaning-prompt", type=Path, help="Two-view mug or bowl and tool landmarks in JSON")
     args = parser.parse_args()
     prompt = json.loads(args.banded_prompt.read_bytes()) if args.banded_prompt else None
     leaning = json.loads(args.leaning_prompt.read_bytes()) if args.leaning_prompt else None
