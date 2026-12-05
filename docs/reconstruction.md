@@ -343,6 +343,36 @@ and confirm the boundaries where the full hem is visible. Large
 rectangular sheet hanging perpendicular to the worktop. Absolute size,
 thickness and material properties require separate measurements or priors.
 
+## Estimating height when the top extends outside the image
+
+Select the same identifiable upper surface in a complete overhead view and at
+least two side views cropped along their top edge. Masks share each camera's
+pixel grid. The calibrated cameras must use a common metric frame with the
+support plane at Z=0. Choose candidate heights that extend either side of the
+visible region.
+
+```python
+from openbeam_v2e.reconstruct.clipped_height import measure_clipped_height
+
+measurement = measure_clipped_height(
+    (overhead_camera, overhead_mask),
+    [(left_camera, left_mask), (right_camera, right_mask)],
+    heights_m,
+)
+```
+
+The estimator traces rays in both directions between each side view and the
+overhead view. It reports the least sampled height allowing 98% of interior
+rays to reach the selected material or continue above a cropped edge.
+Each pair reports observed and cropped ray counts separately. The estimator
+rejects insufficient camera separation, missing image support and pair
+estimates differing by more than 5%.
+
+`minimum_visible_height_m` depends on calibration, pixel tolerance and the
+search grid. The true height above the visible region remains unknown. Check
+the inferred surface against an independent silhouette before authoring a
+collision mesh.
+
 ## Resampling a measured solid
 
 Use `openbeam_v2e.reconstruct.volume.resample_occupancy(field, shape)` to
