@@ -232,19 +232,25 @@ def _apply(inputs, prior, staged):
     return result
 
 
-def reconstruct(inputs: Path, prior: Path, output: Path, *, banded_prompt=None) -> dict:
+def reconstruct(inputs: Path, prior: Path, output: Path, *, banded_prompt=None, leaning_prompt=None) -> dict:
     """Write a supported source-conditioned tool or a byte-identical copy of the original package."""
     inputs, prior, output = (Path(p).resolve() for p in (inputs, prior, output))
     if output.exists():
         raise FileExistsError(output)
     if output.is_relative_to(inputs) or output.is_relative_to(prior):
         raise ValueError("output must be outside the inputs and prior reconstruction")
+    if banded_prompt is not None and leaning_prompt is not None:
+        raise ValueError("Choose one starting support for the tool")
     baseline = prior / "submission"
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix=".demo-tool-priors-") as work:
         staged = Path(work) / "submission"
         shutil.copytree(baseline, staged)
-        if banded_prompt is None:
+        if leaning_prompt is not None:
+            from ._leaning_tool import refine_holder
+
+            result = refine_holder(inputs, staged / "scene.xml", leaning_prompt)
+        elif banded_prompt is None:
             result = _apply(inputs, prior, staged)
         else:
             from ._banded_tool import refine_sections
@@ -260,8 +266,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("inputs", "prior", "output"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--banded-prompt", type=Path, help="Two-view cap and barrel outlines in JSON")
+    prompts = parser.add_mutually_exclusive_group()
+    prompts.add_argument("--banded-prompt", type=Path, help="Two-view cap and barrel outlines in JSON")
+    prompts.add_argument("--leaning-prompt", type=Path, help="Two-view mug and tool landmarks in JSON")
     args = parser.parse_args()
     prompt = json.loads(args.banded_prompt.read_bytes()) if args.banded_prompt else None
-    result = reconstruct(args.inputs, args.prior, args.output, banded_prompt=prompt)
+    leaning = json.loads(args.leaning_prompt.read_bytes()) if args.leaning_prompt else None
+    result = reconstruct(args.inputs, args.prior, args.output, banded_prompt=prompt, leaning_prompt=leaning)
     print(json.dumps(result, allow_nan=False))

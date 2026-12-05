@@ -438,6 +438,40 @@ the variation between frames. A gravity check measures support contacts,
 drift and speed. On an inconclusive result the output retains the original
 submission.
 
+### Recovering a tool leaning inside a mug
+
+For a recording where the robot removes a marker from a mug and sets it on
+the table, use `--leaning-prompt landmarks.json` or pass `leaning_prompt`
+to `demo_tool_priors.reconstruct`. The prior submission needs a fixed
+rectangular `source`, a horizontal target table and a free rod named
+`moved_body`. The fitted shell models the mug's cavity and walls. A handle
+and surface decoration are outside this model.
+
+Supply `ext1` and `ext2` records in the JSON file. Use full-resolution
+`[x, y]` pixels for every landmark. Read the initial frame at 2% of the
+common video interval and the final frame at 97.5%.
+
+| Field | Frame | Landmarks |
+| --- | --- | --- |
+| `rim` | Initial | At least six points around the outer lip, in both views |
+| `base` | Initial | At least three points on the visible bottom edge, in one or both views |
+| `marker` | Initial | Center of the exposed tip, then a point along the shaft toward the hidden end, in both views |
+| `deposited` | Final | Both ends of the tool resting on the table, in one or both views |
+
+The rim and base determine the tabletop height. The final view supplies the
+length of the partly hidden tool. Its lower end touches the floor of the mug
+and its shaft leans against the rim. The optional top-level `radius_m` is an
+engineering prior of 7.5 mm by default. The fit can adjust it by up to 2 mm.
+Shell thickness uses the same prior as `add_round_shell`.
+
+The report records the height sensitivity to camera offsets, tool lengths,
+settled pose, contacts and opening checks. Optical flow tracks the exposed
+tip, shaft and rim onto an independent frame at 9% of the video interval.
+In both cameras the rim error and settled tool error must each decrease by
+more than one pixel. A gravity check limits endpoint drift to 20 mm.
+On uncertain geometry, unstable support or lost tracks, the output retains
+the original submission.
+
 ## Projecting observed color onto a support surface
 
 The optional `--project-support-appearance` flag projects real video colors onto the existing stationary MuJoCo box named `support`. It fits color at three synchronized times per exterior camera and checks for temporal stability at three more. A final check compares native renders with three independent times excluded from the geometry, appearance fit and stability mask. An admitted patch must be visible on the physical support in both cameras, have consistent observed colors, cover at least 3% of each exterior image and reduce the mean absolute RGB error by at least three intensity levels on each measured region. The mesh carries zero mass and has contact disabled. Unknown or occluded regions retain their source appearance.

@@ -201,6 +201,58 @@ def test_prompted_tool_reconstruction_through_public_entry(tmp_path, monkeypatch
     assert not (tmp_path / "bad").exists()
 
 
+def test_leaning_marker_inside_observed_holder(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    pytest.importorskip("mujoco")
+    from openbeam_v2e.reconstruct import _leaning_tool as lean
+
+    prior = tmp_path / "prior"
+    tree, _ = fixture(prior, source=True)
+    table = tree.find("worldbody/body")
+    table.set("name", "target")
+    support = table.find("geom")
+    support.set("name", "support")
+    table.set("pos", support.attrib.pop("pos"))
+    original = prior / "submission/scene.xml"
+    tree.write(original)
+
+    mug = np.array([0.51, 0.04, 0.006, 0.045, 0.049, 0.077])
+    ends, overflow = lean._posture([0.3, 0.80, 0, 0.116, 0.0075], mug)
+    assert overflow < 0
+    angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    circle = np.column_stack((np.cos(angles), np.sin(angles), np.zeros(len(angles))))
+    rim = mug[:3] + [0, 0, mug[5]] + mug[3] * circle
+    base = mug[:3] + mug[4] * circle
+    landmarks = {
+        "marker": np.vstack((ends[1], 0.3 * ends[0] + 0.7 * ends[1])),
+        "rim": rim,
+        "base": base,
+        "deposited": np.array([[0.42, -0.08, 0.0135], [0.536, -0.08, 0.0135]]),
+    }
+    frames, prompt = [], {}
+    rng = np.random.default_rng(42)
+    for name, view in zip(("ext1", "ext2"), images()):
+        # Textured pixels provide trackable stationary features in the held frame.
+        image = rng.integers(0, 255, (462, 800, 3), np.uint8)
+        prompt[name] = {k: lean._project(pts, view["P"]).tolist() for k, pts in landmarks.items()}
+        frames.append((name, view["P"], view["camera"], (800, 462), [0, 2, 25], [image] * 3))
+    monkeypatch.setattr(lean, "_video_frames", lambda folder, fractions: frames)
+    inputs = tmp_path / "input"
+    result = tools.reconstruct(inputs, prior, tmp_path / "revised", leaning_prompt=prompt)
+    assert result["state"] == "revised"
+    assert result["aperture"]["passed"] and result["passive"]["passed"]
+    np.testing.assert_allclose(result["endpoints_m"], ends, atol=0.002)
+    assert all(c["improves"] for c in result["comparison"])
+
+    # An untrackable camera cannot independently confirm the initial pose.
+    frames[1][-1][1] = np.zeros_like(image)
+    result = tools.reconstruct(inputs, prior, tmp_path / "uncertain", leaning_prompt=prompt)
+    assert result["state"] == "original"
+    assert (tmp_path / "uncertain/scene.xml").read_bytes() == original.read_bytes()
+    with pytest.raises(ValueError, match="one starting support"):
+        tools.reconstruct(inputs, prior, tmp_path / "conflicting", banded_prompt={}, leaning_prompt=prompt)
+
+
 def test_unrelated_object_retains_original_and_refuses_an_existing_output(tmp_path):
     inputs = tmp_path / "inputs"
     inputs.mkdir()

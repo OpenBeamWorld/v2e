@@ -273,6 +273,10 @@ def _format(values):
     return " ".join(format(float(value), ".8g") for value in values)
 
 
+def _wall_thickness(base, rim):
+    return min(0.005, max(0.0018, 0.055 * min(base, rim)))
+
+
 def add_round_shell(
     asset: ET.Element,
     body: ET.Element,
@@ -287,7 +291,7 @@ def add_round_shell(
     """Install a 20-sided open frustum in a fixed MJCF body, returning its prior wall thickness in metres."""
     center = _vector(center_xy_m, 2, "center_xy_m")
     base, rim, height, support = _vector([base_radius_m, rim_radius_m, height_m, support_z_m], 4, "shell")
-    thickness = min(0.005, max(0.0018, 0.055 * min(base, rim)))
+    thickness = _wall_thickness(base, rim)
     if min(base, rim, height) <= thickness:
         raise ValueError("Exterior dimensions must exceed the engineering wall thickness")
     name = body.get("name")
@@ -357,7 +361,7 @@ def check_round_shell(
 
     center = _vector(center_xy_m, 2, "center_xy_m")
     base, rim, height, z = _vector([base_radius_m, rim_radius_m, height_m, support_z_m], 4, "shell")
-    thickness = min(0.005, max(0.0018, 0.055 * min(base, rim)))
+    thickness = _wall_thickness(base, rim)
     if min(base, rim, height) <= thickness:
         raise ValueError("Exterior dimensions must exceed the engineering wall thickness")
     model = mujoco.MjModel.from_xml_path(str(scene))
