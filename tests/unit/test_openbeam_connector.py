@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -309,13 +310,36 @@ def test_token_store_permissions_and_environment(tmp_path: Path, monkeypatch: py
     store = transport.TokenStore(tmp_path / "cfg" / "token")
     assert store.read() is None
     path = store.write("abc")
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert store.read() == "abc"
-    os.chmod(path, 0o644)
+    if os.name == "nt":
+        # Check with the OS independently of the connector's Win32 bindings.
+        probe = """
+        $ErrorActionPreference = 'Stop'
+        $acl = [System.IO.File]::GetAccessControl($env:TOKEN_TEST_FILE)
+        $sid = [System.Security.Principal.SecurityIdentifier]
+        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $rules = $acl.GetAccessRules($true, $true, $sid)
+        if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid) -ne $user) { exit 1 }
+        if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $user) { exit 2 }
+        if ($rules[0].AccessControlType -ne 'Allow') { exit 3 }
+        """
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", probe],
+                       env={**os.environ, "TOKEN_TEST_FILE": str(path)}, check=True)
+        subprocess.run(["icacls.exe", str(path), "/grant", "*S-1-1-0:R"], check=True)
+    else:
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        os.chmod(path, 0o644)
     with pytest.raises(PermissionError):
         store.read()
     monkeypatch.setenv("OPENBEAM_TOKEN", "from-env")
     assert store.read() == "from-env"
+    monkeypatch.delenv("OPENBEAM_TOKEN")
+    store.write("rotated")
+    assert store.read() == "rotated"
+    with pytest.raises(UnicodeEncodeError):
+        store.write("\ud800")
+    assert store.read() == "rotated"
+    assert list(path.parent.iterdir()) == [path]
 
 
 class _DeviceHandler(BaseHTTPRequestHandler):

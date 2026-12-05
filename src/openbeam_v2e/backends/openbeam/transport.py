@@ -14,7 +14,7 @@ requests, answered with JSON or a short event stream):
 * a game you run yourself, if it serves MCP at an address and token you configure.
 
 Credentials are read from the ``OPENBEAM_TOKEN`` environment variable or from a token file
-(default ``$XDG_CONFIG_HOME/openbeam-v2e/token``, written with mode 0600). They travel only in the
+(default ``$XDG_CONFIG_HOME/openbeam-v2e/token``, restricted to the user). They travel only in the
 ``Authorization`` header and never appear in tool arguments, ledgers or logs.
 """
 
@@ -24,6 +24,7 @@ import base64
 import http.client
 import json
 import os
+import secrets
 import stat
 import threading
 import time
@@ -236,7 +237,7 @@ def session_endpoint(session_id: str, base_url: str = DEFAULT_BASE_URL) -> str:
 
 
 class TokenStore:
-    """Read and write the access token: ``OPENBEAM_TOKEN`` first, then a 0600 file."""
+    """Use ``OPENBEAM_TOKEN`` first, then a file private to the current user."""
 
     ENV = "OPENBEAM_TOKEN"
 
@@ -249,24 +250,47 @@ class TokenStore:
     def __call__(self) -> str | None:
         return self.read()
 
+    def _check(self, fd: int) -> None:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PermissionError(f"{self.path} must be a regular file")
+        if os.name == "nt":
+            from ._windows_token import check_private
+
+            check_private(fd)
+        elif info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise PermissionError(f"{self.path} must be owned by you and restricted with chmod 600")
+
     def read(self) -> str | None:
         token = os.environ.get(self.ENV)
         if token:
             return token.strip()
         try:
-            mode = self.path.stat().st_mode
-        except OSError:
+            fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        except FileNotFoundError:
             return None
-        if mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise PermissionError(f"{self.path} is readable by other users; run chmod 600 on it")
-        return self.path.read_text(encoding="utf-8").strip() or None
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            self._check(fd)
+            return fh.read().strip() or None
 
     def write(self, token: str) -> Path:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(token.strip() + "\n")
-        os.chmod(self.path, 0o600)
+        staging = self.path.with_name(f".token-{secrets.token_hex(16)}")
+        if os.name == "nt":
+            from ._windows_token import create_private
+
+            fd = create_private(staging)
+        else:
+            fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                if os.name != "nt":
+                    os.fchmod(fd, 0o600)
+                self._check(fd)
+                fh.write(token.strip() + "\n")
+            os.replace(staging, self.path)
+        finally:
+            staging.unlink(missing_ok=True)
         return self.path
 
 

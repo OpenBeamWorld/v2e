@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -131,7 +132,7 @@ def test_scene_roundtrip_and_accessors() -> None:
     assert sc.event("impact").kind == "contact"  # inferred from the name
     assert sc.event("impact").sigma_frames == 0.5
     assert sc.actor("crate").symmetry_class == "box"
-    assert str(sc.world_path()) == "/data/clip/world"
+    assert sc.world_path() == Path("/data/clip") / "world"
     again = scene.Scene.from_dict(sc.to_dict())
     assert again.to_dict() == sc.to_dict()
     assert sc.sha256() == again.sha256()

@@ -58,7 +58,10 @@ Coordinates: OpenBeam reports positions with Y up; V2E's level frame is Z up. Th
 ## Connecting
 
 Credentials come from the `OPENBEAM_TOKEN` environment variable or from a token file
-(default `$XDG_CONFIG_HOME/openbeam-v2e/token`, mode 0600). They travel only in the
+(default `$XDG_CONFIG_HOME/openbeam-v2e/token`). Sign-in writes a private file with mode
+`0600` on POSIX. On Windows it disables inherited permissions and grants access only to
+the current account. The connector checks the open file's owner and permissions before
+reading it. Sign in again to replace a file with broader permissions. Credentials travel only in the
 `Authorization` header and never appear in arguments, ledgers or logs.
 
 Sign in with the documented device-code flow:
