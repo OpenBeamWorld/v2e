@@ -605,6 +605,47 @@ both cameras, table coverage, sensitivity to camera offsets, the open
 interior and motion under gravity. The report records the two measured
 poses, foot height and held-view comparisons.
 
+#### Measuring the difference between the two support heights
+
+For a cylinder resting horizontally at both times, its change in axis
+height equals the difference between the two supporting surfaces. The
+radius cancels. Add a `support_profile` object to the shallow-bowl prompt
+to measure that difference from the tool outline. Both ends of the
+deposited tool must be visible in each camera.
+
+Inside `support_profile`, give each camera (`ext1` and `ext2`) an
+`initial` and a `deposited` entry. Use pixels in the original image,
+at 2% and 97.5% of the common video interval. One entry looks like this.
+
+```json
+{
+  "upper": [[412, 274], [490, 282]],
+  "lower": [[410, 288], [488, 296]],
+  "tip": [396, 280],
+  "heel": [505, 291]
+}
+```
+
+Trace the visible long edges. Name them as they would appear with the
+image rotated to point from the tip toward the heel on the right. Mark
+each visible end at its outermost pixel along that direction. Omit
+occluded edges. Set `support_profile.rounded_tip` to `true` for a domed
+tip. This option changes the projected profile used for measurement.
+
+The fitter locates nearby image gradients and compares the inferred height
+difference with the centerline estimate. It repeats the comparison on
+independent frames at 11.5% and 99.3%, swapping the fit and check times.
+Both cameras must improve when a common calibration shift of up to four
+pixels per camera is allowed. The comparison also needs to improve on
+average with fixed cameras. The change must exceed the disagreement
+between frame pairs, with sensitivity below 6 mm.
+
+An accepted measurement adjusts the hidden foot and tabletop together,
+anchored to the stationary bowl. The report includes the measured height
+difference, camera errors, sensitivity and change in the tool's settled
+pose. If the aperture or gravity check fails, the pose changes by 1 mm or
+more, or the images are inconclusive, V2E keeps the initial bowl fit.
+
 ## Projecting observed color onto a support surface
 
 The optional `--project-support-appearance` flag projects real video colors onto the existing stationary MuJoCo box named `support`. It fits color at three synchronized times per exterior camera and checks for temporal stability at three more. A final check compares native renders with three independent times excluded from the geometry, appearance fit and stability mask. An admitted patch must be visible on the physical support in both cameras, have consistent observed colors, cover at least 3% of each exterior image and reduce the mean absolute RGB error by at least three intensity levels on each measured region. The mesh carries zero mass and has contact disabled. Unknown or occluded regions retain their source appearance.

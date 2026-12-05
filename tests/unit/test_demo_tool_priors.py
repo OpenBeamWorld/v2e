@@ -347,10 +347,58 @@ def test_shallow_bowl_uses_deposited_height_and_third_station(tmp_path, monkeypa
     assert report["tabletop_m"] == pytest.approx(0.0, abs=0.001)
     assert report["foot_height_m"] + report["wall_prior_m"] == pytest.approx(0.016, abs=0.001)
     np.testing.assert_allclose(report["initial_m"], initial, atol=0.001)
+
+    # Supply independent silhouettes for a table 5 mm above the centerline
+    # estimate. The true cylinder outlines constrain the relative elevation.
+    details, pairs = {}, []
+    for name, p, eye, size, _, _ in frames:
+        details[name] = {}
+        photos = []
+        for label, stations in (("initial", initial), ("deposited", deposited + [0, 0, 0.005])):
+            photo, guides = cylinder_guides(p, stations, radius)
+            details[name][label] = guides
+            photos.append(photo)
+        pairs.append((name, p, eye, size, [2, 97, 12, 99], photos + photos))
+    monkeypatch.setattr(lean, "_video_frames", lambda inputs, times, **kw: frames if len(times) == 3 else pairs)
+    prompt["support_profile"] = details
+    result = tools.reconstruct(tmp_path / "input", prior, tmp_path / "profile", leaning_prompt=prompt)
+    assert result["support_profile"]["accepted"]
+    assert result["support_profile"]["gap_m"] == pytest.approx(0.011, abs=0.001)
+    assert result["tabletop_m"] == pytest.approx(0.005, abs=0.001)
+    assert result["passive"]["passed"] and result["aperture"]["passed"]
+    assert result["support_profile"]["rest_change_m"] < 1e-6
+    details["ext2"]["deposited"] = {}
+    unknown = tools.reconstruct(tmp_path / "input", prior, tmp_path / "unknown", leaning_prompt=prompt)
+    assert not unknown["support_profile"]["accepted"]
+    assert (tmp_path / "unknown/scene.xml").read_bytes() == (tmp_path / "bowl/scene.xml").read_bytes()
     prompt["ext1"]["deposited"][0] = None
     with pytest.raises(ValueError, match="one common time"):
         tools.reconstruct(tmp_path / "input", prior, tmp_path / "absent", leaning_prompt=prompt)
     assert not (tmp_path / "absent").exists()
+
+
+def cylinder_guides(p, stations, radius):
+    """Render a horizontal cylinder by projecting dense rings on its end faces."""
+    import cv2
+
+    angle = np.arange(512) * (2 * np.pi / 512)
+    radial = radius * np.column_stack((np.zeros_like(angle), np.cos(angle), np.sin(angle)))
+    points = stations[[0, 2], None, :] + radial[None, :, :]
+    raw = points @ p[:, :3].T + p[:, 3]
+    ends = raw[:, :, :2] / raw[:, :, 2, None]
+    hull = cv2.convexHull(np.rint((ends.reshape(-1, 2) + 0.5) * 4 - 0.5).astype(np.int32))
+    image = np.full((4 * 462, 4 * 800), 200, np.uint8)
+    cv2.fillConvexPoly(image, hull, 44)
+    photo = cv2.resize(image, (800, 462), interpolation=cv2.INTER_AREA)
+    dx, dy = ends[1].mean(0) - ends[0].mean(0)
+    hints = {
+        "tip": ends[0, np.argmin(ends[0] @ [dx, dy])].tolist(),
+        "heel": ends[1, np.argmax(ends[1] @ [dx, dy])].tolist(),
+    }
+    for key, bound in (("upper", np.argmin), ("lower", np.argmax)):
+        a, b = [cap[bound(cap @ [-dy, dx])] for cap in ends]
+        hints[key] = [list(a * 0.8 + b * 0.2), list(a * 0.2 + b * 0.8)]
+    return cv2.cvtColor(photo, cv2.COLOR_GRAY2BGR), hints
 
 
 def test_unrelated_object_retains_original_and_refuses_an_existing_output(tmp_path):

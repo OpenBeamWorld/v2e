@@ -249,4 +249,12 @@ def refine_bowl(inputs, tree, scene, prompt, retry):
     )
     if result["aperture"]["passed"] and result["passive"]["passed"] and all(v["improves"] for v in comparisons):
         result.update(state="revised", reason="supported bowl extraction confirmed in both views")
+        if "support_profile" in prompt:
+            from ._support_profile import refine_support
+
+            if abs(x[11]) > 1e-5 or any(not np.isfinite(v["deposited"]).all() for v in views):
+                result["support_profile"] = {"accepted": False, "reason": "need a flat tool and visible deposit"}
+            else:
+                seed = np.r_[x[5], x[4], initial[[0, 2]].mean(0), x[10], deposited[[0, 2]].mean(0), x[15]]
+                refine_support(inputs, prompt["support_profile"], (initial, deposited), seed, scene, result)
     return result
