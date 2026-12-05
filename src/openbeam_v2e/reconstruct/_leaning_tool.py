@@ -20,12 +20,15 @@ def _read_views(inputs, prompt):
     import cv2
 
     views = []
-    for camera, matrix, origin, size, indices, images in _video_frames(inputs, (0.02, 0.09, 0.975)):
+    airborne = np.asarray(prompt.get("airborne_fractions", []), dtype=float)
+    if airborne.shape != (0,) and (airborne.shape != (2,) or not (0.09 < airborne[0] < airborne[1] < 0.975)):
+        raise ValueError("Choose two distinct airborne observations between the check and deposition")
+    for camera, matrix, origin, size, indices, images in _video_frames(inputs, (0.02, 0.09, *airborne, 0.975)):
         annotation = prompt[camera]
         view = {"camera": camera, "projection": matrix, "frames": indices, "origin": origin}
-        for kind in ("rim", "base", "marker", "deposited"):
+        for kind in ("rim", "base", "marker", "deposited", "deposited_anchors"):
             raw = annotation.get(kind)
-            if raw is None and kind in ("base", "deposited"):
+            if raw is None and kind in ("base", "deposited", "deposited_anchors"):
                 view[kind] = None
                 continue
             points = _points(raw, 2, kind, count=2 if kind in ("marker", "deposited") else None)
@@ -36,6 +39,19 @@ def _read_views(inputs, prompt):
             if kind in ("rim", "base") and len(points) < (6 if kind == "rim" else 3):
                 raise ValueError("Supply six points on the rim and three on each observed base arc")
             view[kind] = points
+        if len(airborne):
+            trailing = np.asarray(annotation.get("trailing", []), dtype=float)
+            if (
+                trailing.shape != (2, 2, 2)
+                or not np.isfinite(trailing).all()
+                or np.any(trailing < 0)
+                or np.any(trailing >= size)
+                or np.min(np.linalg.norm(trailing[:, 1] - trailing[:, 0], axis=1)) < 5
+            ):
+                raise ValueError("Mark the same seam and the tail on both airborne frames")
+            view["trailing"] = trailing
+        elif "trailing" in annotation:
+            raise ValueError("Supply airborne_fractions for the two trailing section measurements")
         # Track annotations onto an early validation frame. Backward tracking
         # rejects features that disappear behind the robot or lose correspondence.
         a, b = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images[:2]]
@@ -48,8 +64,10 @@ def _read_views(inputs, prompt):
         views.append(view)
     if np.linalg.norm(views[0]["origin"] - views[1]["origin"]) < 0.01:
         raise ValueError("The calibrated cameras need a stereo baseline")
-    if not any(v["base"] is not None for v in views) or not any(v["deposited"] is not None for v in views):
-        raise ValueError("Supply a visible base arc and the full deposited tool in at least one view each")
+    if not any(v["base"] is not None for v in views):
+        raise ValueError("Supply a visible base arc in at least one view")
+    if not len(airborne) and not any(v["deposited"] is not None for v in views):
+        raise ValueError("Supply the full deposited tool or two observations of its airborne trailing section")
     return views
 
 
@@ -60,6 +78,27 @@ def _triangulate(views, pixels):
     if rank < 3 or any(v["projection"][2] @ np.r_[point, 1.0] <= 0 for v in views):
         raise ValueError("Camera landmarks do not triangulate in front of both views")
     return point
+
+
+def _paired_points(views, landmarks):
+    points = np.stack([_triangulate(views, pair) for pair in zip(*landmarks)])
+    errors = [
+        np.linalg.norm(_project(points, view["projection"]) - observed, axis=1)
+        for view, observed in zip(views, landmarks)
+    ]
+    return points, float(np.max(errors))
+
+
+def _airborne_lengths(views):
+    """Join non-overlapping tool sections at a shared physical seam across times."""
+    prefix, error = _paired_points(views, [v["marker"] for v in views])
+    length = float(np.linalg.norm(prefix[1] - prefix[0]))
+    estimates = []
+    for i in range(2):
+        tail, residual = _paired_points(views, [v["trailing"][i] for v in views])
+        estimates.append(length + float(np.linalg.norm(tail[1] - tail[0])))
+        error = max(error, residual)
+    return estimates, error
 
 
 def _circle_error(points, projection, center, z, radius):
@@ -75,7 +114,7 @@ def _circle_error(points, projection, center, z, radius):
     return (normal * pixels).sum(1) / (2 * np.maximum(1e-12, np.linalg.norm(normal[:, :2], axis=1)))
 
 
-def _fit_holder(views, shift_limit):
+def _fit_holder(views, shift_limit, support=None):
     from scipy.optimize import least_squares
 
     center = _triangulate(views, [(v["rim"].min(0) + v["rim"].max(0)) / 2 for v in views])
@@ -84,6 +123,8 @@ def _fit_holder(views, shift_limit):
     def residual(x):
         z, rim, base, height = x[2:6]
         errors = [(rim - base) / 0.010]
+        if support is not None:
+            errors.append((z - support) / 0.002)
         for view, shift in zip(views, x[6:].reshape(2, 2)):
             projection = view["projection"]
             errors.extend(_circle_error(view["rim"] - shift, projection, x[:2], z + height, rim))
@@ -297,8 +338,23 @@ def refine_holder(inputs, scene, prompt):
         raise TypeError("retry_rolling_contact must be a boolean")
     table, holder, tool, parent_rim = _scene(tree)
     views = _read_views(inputs, prompt)
-    vessel = _fit_holder(views, 1e-7)
-    sensitivity = _fit_holder(views, 4.0)
+    radius = float(prompt.get("radius_m", 0.0075))
+    if not 0.0035 <= radius <= 0.013:
+        raise ValueError("Supply a tool radius prior between 3.5 and 13 mm")
+    result = {"state": "original", "reason": "inconsistent measured dimensions or support"}
+    support = None
+    anchors = [v.get("deposited_anchors") for v in views]
+    if any(a is not None for a in anchors):
+        if any(a is None for a in anchors) or len(anchors[0]) != len(anchors[1]) or len(anchors[0]) < 2:
+            raise ValueError("Mark at least two matching deposited tool points in both views")
+        xyz, error = _paired_points(views, anchors)
+        # The resting shaft axis is one radius above its supporting plane.
+        support = float(np.median(xyz[:, 2]) - radius)
+        result.update(deposited_points_m=xyz.tolist(), deposited_error_px=error, observed_support_m=support)
+        if error > 3 or np.ptp(xyz[:, 2]) >= 0.006 or np.linalg.norm(np.ptp(xyz[:, :2], axis=0)) < 0.05:
+            return result
+    vessel = _fit_holder(views, 1e-7, support)
+    sensitivity = _fit_holder(views, 4.0, support)
     height_error = float(abs(sensitivity[2] - vessel[2]))
     cx, cy, z, rim, base, height = vessel[:6]
     spec = {
@@ -308,22 +364,19 @@ def refine_holder(inputs, scene, prompt):
         "rim_radius_m": float(rim),
         "height_m": float(height),
     }
-    radius = float(prompt.get("radius_m", 0.0075))
-    if not 0.0035 <= radius <= 0.013:
-        raise ValueError("Supply a tool radius prior between 3.5 and 13 mm")
     lengths = _lengths(views, vessel, radius)
+    if "trailing" in views[0]:
+        airborne, error = _airborne_lengths(views)
+        result.update(airborne_lengths_m=airborne, airborne_error_px=error)
+        if error > 3:
+            return result
+        lengths.extend(airborne)
     position = _values(table, "pos", 3)
     size = _values(table.find("geom"), "size", 3)
-    result = {
-        "state": "original",
-        "reason": "inconsistent measured dimensions or support",
-        "holder": spec,
-        "support_sensitivity_m": height_error,
-        "observed_lengths_m": lengths,
-        "radius_prior_m": radius,
-    }
+    result.update(holder=spec, support_sensitivity_m=height_error, observed_lengths_m=lengths, radius_prior_m=radius)
     if (
         height_error >= 0.006
+        or (support is not None and abs(z - support) >= 0.006)
         or min(lengths) < 0.075
         or max(lengths) > 0.180
         or np.ptp(lengths) > 0.020

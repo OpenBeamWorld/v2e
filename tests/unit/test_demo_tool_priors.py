@@ -258,6 +258,30 @@ def test_leaning_marker_inside_observed_holder(tmp_path, monkeypatch):
     assert check["contact_dimensions"] == [6] and check["passed"]
     assert moved.find("geom").get("friction") == ".6 .004 .0002"
 
+    # Reconstruct the hidden end when neither final image shows the full rod.
+    airborne = {"airborne_fractions": [0.4, 0.6]}
+    tail = np.vstack((landmarks["marker"][1], ends[0]))
+    for camera, projection, *_ in frames:
+        visible = prompt[camera].copy()
+        visible["deposited_anchors"] = visible.pop("deposited")
+        visible["trailing"] = [
+            lean._project(tail + offset, projection).tolist()
+            for offset in ([0, 0, 0.095], [0.02, -0.01, 0.11])
+        ]
+        airborne[camera] = visible
+    result = tools.reconstruct(inputs, prior, tmp_path / "airborne", leaning_prompt=airborne)
+    assert result["state"] == "revised"
+    assert result["observed_support_m"] == pytest.approx(mug[2])
+    np.testing.assert_allclose(result["airborne_lengths_m"], [0.116, 0.116], atol=0.001)
+    airborne["ext2"]["trailing"][0][0][0] += 24
+    result = tools.reconstruct(inputs, prior, tmp_path / "inconsistent", leaning_prompt=airborne)
+    assert result["state"] == "original"
+    assert result["airborne_error_px"] > 3
+    assert (tmp_path / "inconsistent/scene.xml").read_bytes() == original.read_bytes()
+    airborne["airborne_fractions"] = [0.4, 0.4]
+    with pytest.raises(ValueError, match="distinct airborne"):
+        tools.reconstruct(inputs, prior, tmp_path / "repeated", leaning_prompt=airborne)
+
     # An untrackable camera cannot independently confirm the initial pose.
     frames[1][-1][1] = np.zeros_like(image)
     result = tools.reconstruct(inputs, prior, tmp_path / "uncertain", leaning_prompt=prompt)

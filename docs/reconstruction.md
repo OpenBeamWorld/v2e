@@ -464,6 +464,23 @@ and its shaft leans against the rim. The optional top-level `radius_m` is an
 engineering prior of 7.5 mm by default. The fit can adjust it by up to 2 mm.
 Shell thickness uses the same prior as `add_round_shell`.
 
+When the wrist or mug hides an end after deposition, measure the length
+in sections. Set `airborne_fractions` to two increasing fractions of the
+common video interval between 0.09 and 0.975. Choose times when both
+cameras show the exposed trailing end. Use a fixed seam on the tool as
+the second point of `marker`. In each camera's `trailing` array, supply
+one pair of pixels per time in the order `[seam, trailing_end]`.
+The two stereo estimates add the initial tip-to-seam distance to the
+seam-to-end distance at each time. You can omit `deposited` when you
+provide these observations. All measured lengths must agree within 20 mm.
+
+If the base is hard to see, mark two or more corresponding points along
+the resting tool's axis as `deposited_anchors` in both final views.
+Use the same order in both cameras. The estimated surface lies one nominal
+radius below the median point height. The landmarks must span at least
+50 mm horizontally, with less than 6 mm of height variation. Both stereo
+methods reject a landmark that misses its image position by over 3 pixels.
+
 The report records the height sensitivity to camera offsets, tool lengths,
 settled pose, contacts and opening checks. Optical flow tracks the exposed
 tip, shaft and rim onto an independent frame at 9% of the video interval.
