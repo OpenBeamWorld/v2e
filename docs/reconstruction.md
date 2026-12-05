@@ -660,6 +660,28 @@ The estimator measures the empty opening at two distinct times in both cameras. 
 
 `add_round_shell(asset, body, **result["geometry"], material=properties)` builds a fixed open MJCF body from an accepted fit. The base and twenty convex side sections share a wall thickness of 5.5% of the smaller radius, bounded to 1.8–5 mm. This thickness is an engineering prior. The function returns it in metres and preserves the supplied material and contact properties. Once the scene is saved, `check_round_shell(scene, body_name="target", **result["geometry"])` checks that six rays reach the physical floor and eight reach the interior walls. To test the empty opening of a loaded vessel, pass the moved object’s body name as `exclude_body`.
 
+### Measuring a partly visible rim
+
+When a gripper or the image boundary obscures a stationary vessel, you can select two times with clearer views and annotate the outer rim. This optional path assumes a horizontal circular opening. It leaves the automatic estimator unchanged.
+
+```python
+from openbeam_v2e.reconstruct.rim_extrema import measure_rim_extrema
+
+views = [
+    dict(id="left", projection=P_left, frame_id=12, held_frame_id=37,
+         extrema_px=left_at_12, held_extrema_px=left_at_37),
+    dict(id="right", projection=P_right, frame_id=12, held_frame_id=37,
+         extrema_px=right_at_12, held_extrema_px=right_at_37),
+]
+result = measure_rim_extrema(views, support_z_m=table_z, base_radius_m=estimated_base)
+```
+
+Use calibrated 3×4 world-to-pixel projection matrices in a common metric, Z-up frame. Each annotation gives `[left_x, top_y, right_x, bottom_y]` in undistorted pixels. Mark a hidden extremum as `None`, even if the rim meets the edge of the image. Exclude handles and annotate each time independently. At least three extrema must be visible per camera at each time.
+
+The fit uses the planes tangent to the outer rim and checks the first fit against the second pair of images and an independent fit. Both cameras must see the opening from at least 10° above its plane, with at least 3° of stereo parallax. The outline must span at least 16 pixels on both axes in each view. The maximum reprojection error is 4 pixels. The center displacement plus the radius change and the estimated sensitivity to a one-pixel perturbation must each fall within the smaller of 8 mm and 12% of the rim radius. These checks screen for geometric ambiguity. Repeating a fit cannot detect a shared calibration error or an incorrect assumption about the vessel's shape.
+
+The support height and base radius are required priors. They determine the inferred vessel height and taper. The result records both fits, frame IDs, priors and checks. Only `accepted=True` supplies `geometry` for the shell builder and opening test. Verify the intended interaction separately.
+
 ### Movable cups
 
 Use `add_free_round_shell` from the same module when the vessel itself moves. Supply the initial dimensions and support height from the observations. The stationary opening estimator above requires observations of a vessel that stays in place.
