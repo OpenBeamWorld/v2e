@@ -386,6 +386,28 @@ volume. For a collision mesh that requires whole cells, thresholding at 0.5
 can change volume and split thin connections. Check connectivity and compare
 the projected collision shape with a held-out image before using the mesh.
 
+## Estimating a rigid solid's resting pose
+
+When the source leaves orientation undetermined, a compound of occupied
+cuboids can topple from its initial frame. With the `demo-workspace` extra,
+call `openbeam_v2e.reconstruct.rigid_rest.settle_inferred_compound(xml)`
+on standalone MJCF. Supply one free body made of disjoint axis-aligned boxes
+connected across their faces, above a horizontal plane at zero elevation.
+An explicit body pose, constrained joints or disconnected material raise
+`ValueError`.
+
+The return value is a pair of replacement MJCF bytes and a measurement
+dictionary. The first value is `None` when the method abstains. The dictionary
+records the reason and the smallest signed margin of the horizontal mass
+centre relative to the initial support polygon's edge lines. Positive values
+indicate support inside that polygon. A change requires over 5° of rotation and quiet
+contact after three seconds at both the original step and half that step.
+The final orientations must agree to within 5°. The estimated pose preserves
+the horizontal mass centre and places the lowest surface on the plane. A
+further two seconds must show less than 1° of rotation and at most 1 mm of
+translation and penetration. This estimates equilibrium under the supplied
+mass and contact model. Use the observed orientation when the source specifies it.
+
 ## Measuring a pickup object's 3D axis
 
 Two calibrated exterior cameras can measure the centre, axis, length and radius of a stationary
