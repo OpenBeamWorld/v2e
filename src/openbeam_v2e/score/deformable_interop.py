@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -35,6 +35,27 @@ def _identity_frame(element, allowed):
         raise ValueError("explicit flex vertex bodies require identity frames")
 
 
+def _validate_flex_texture(root, flex, vertex_count):
+    assets = root.findall("asset")
+    if not assets and not {"texcoord", "material"}.intersection(flex.attrib):
+        return
+    if len(assets) != 1 or sorted(n.tag for n in assets[0]) != ["material", "texture"]:
+        raise ValueError("textured flex requires one material and one texture")
+    material = assets[0].find("material")
+    texture = assets[0].find("texture")
+    if (len(material) or len(texture) or not material.get("name") or not texture.get("name")
+            or material.get("name") != flex.get("material")
+            or texture.get("name") != material.get("texture")
+            or set(texture.attrib) - {"name", "type", "file", "hflip", "vflip", "colorspace"}
+            or texture.get("type") != "2d"):
+        raise ValueError("flex must reference the named material and its 2D texture")
+    image = PureWindowsPath(texture.get("file", ""))
+    if not image.name or image.anchor or ".." in image.parts or ":" in str(image):
+        raise ValueError("flex texture must name a package-relative image")
+    if len(_rows(flex.get("texcoord"), 2, float)) != vertex_count:
+        raise ValueError("textured flex requires one UV pair per vertex")
+
+
 def _explicit_tet_vertices(root, flex):
     world = root.find("worldbody")
     deformable = root.find("deformable")
@@ -42,11 +63,12 @@ def _explicit_tet_vertices(root, flex):
             or len(root.findall("worldbody")) != 1 or len(root.findall("deformable")) != 1
             or world.attrib or any(child.tag != "body" for child in world) or deformable.attrib or len(deformable) != 1):
         raise ValueError("reference requires one standalone tetrahedral flex attached to direct world bodies")
-    if (any(child.tag not in {"worldbody", "deformable", "option", "compiler"} for child in root)
+    if (any(child.tag not in {"worldbody", "deformable", "option", "compiler", "asset"} for child in root)
             or any(set(c.attrib) - {"angle", "autolimits"} for c in root.findall("compiler"))):
         raise ValueError("explicit flex reference must preserve authored vertex body masses and unconstrained slides")
     if (flex.get("dim") != "3"
-            or set(flex.attrib) - {"name", "dim", "body", "vertex", "element", "dof", "radius", "rgba", "group", "flatskin"}
+            or set(flex.attrib) - {"name", "dim", "body", "vertex", "element", "dof", "radius",
+                                   "rgba", "group", "flatskin", "material", "texcoord"}
             or flex.get("dof", "full") != "full"
             or any(c.tag not in {"elasticity", "contact"} for c in flex) or len(flex.findall("contact")) > 1):
         raise ValueError("reference requires one standalone full-DOF tetrahedral flex")
@@ -56,6 +78,7 @@ def _explicit_tet_vertices(root, flex):
     if (not names or len(set(names)) != len(names) or set(names) != set(bodies)
             or len(root.findall(".//body")) != len(names)):
         raise ValueError("each flex vertex must reference a distinct, named, direct world body")
+    _validate_flex_texture(root, flex, len(names))
     if "vertex" in flex.attrib:
         offsets = _rows(flex.get("vertex"), 3, float)
         if offsets.shape != (len(names), 3) or np.any(offsets):

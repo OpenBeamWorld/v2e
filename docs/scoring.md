@@ -314,6 +314,11 @@ MJCF mass distribution. The USD comparison covers geometry and bulk material
 properties. Measuring how either engine distributes dynamic loads requires a
 separate simulation.
 
+For a textured tetrahedral flex, supply a named material referencing one 2D
+texture with a package-relative image path and a finite UV pair per vertex.
+V2E checks the MJCF references and coordinate count. Comparing the image
+contents or rendered appearance requires a separate visual check.
+
 The report includes both source file identities, the submitted manifest
 identity and the Pixar and NVIDIA schema versions. It measures authored asset
 transfer. Evaluating contact forces, grasp success or RoboSimReady rank

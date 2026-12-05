@@ -192,6 +192,40 @@ def test_malformed_or_constrained_explicit_reference_rejected(path, attribute, v
         _reference(ET.tostring(root))
 
 
+def textured_tets():
+    root = explicit_tets()
+    assets = ET.SubElement(root, "asset")
+    ET.SubElement(assets, "texture", name="pixels", type="2d", file="surface.png")
+    ET.SubElement(assets, "material", name="skin", texture="pixels", specular=".16")
+    flex = root.find("deformable/flex")
+    flex.set("material", "skin")
+    flex.set("texcoord", "0 0 1 0 0 1 .5 .5 .3 .5")
+    return root
+
+
+def test_textured_volume_preserves_verified_rest_coordinates_and_material():
+    plain = _reference(ET.tostring(explicit_tets()))
+    textured = _reference(ET.tostring(textured_tets()))
+    for i in (1, 2):
+        np.testing.assert_array_equal(plain[i], textured[i])
+    assert plain[3:] == textured[3:]
+
+
+@pytest.mark.parametrize(("path", "attribute", "value"), [
+    ("deformable/flex", "texcoord", "0 0 1 1"),
+    ("deformable/flex", "texcoord", "0 0 1 0 nan 1 0 1 0 1"),
+    ("deformable/flex", "material", "missing"),
+    ("asset/material", "texture", "missing"),
+    ("asset/texture", "file", "../outside.png"),
+    ("asset/texture", "file", "D:/outside.png"),
+])
+def test_textured_volume_rejects_invalid_mapping(path, attribute, value):
+    root = textured_tets()
+    root.find(path).set(attribute, value)
+    with pytest.raises(ValueError):
+        _reference(ET.tostring(root))
+
+
 def test_explicit_tets_reject_redistribution_even_with_same_total_mass():
     root = explicit_tets()
     for inertia in root.findall("worldbody/body/inertial"):
