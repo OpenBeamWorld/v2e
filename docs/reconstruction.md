@@ -343,6 +343,19 @@ and confirm the boundaries where the full hem is visible. Large
 rectangular sheet hanging perpendicular to the worktop. Absolute size,
 thickness and material properties require separate measurements or priors.
 
+## Resampling a measured solid
+
+Use `openbeam_v2e.reconstruct.volume.resample_occupancy(field, shape)` to
+transfer a 3D mask or fractional occupancy to a grid with different cell counts.
+Both grids must span the same physical box with the same axis directions.
+The output gives the fraction of each new cell occupied by the original solid,
+assuming uniform fill inside each input cell.
+
+Multiply the mean fraction by the physical box volume to recover the occupied
+volume. For a collision mesh that requires whole cells, thresholding at 0.5
+can change volume and split thin connections. Check connectivity and compare
+the projected collision shape with a held-out image before using the mesh.
+
 ## Measuring a pickup object's 3D axis
 
 Two calibrated exterior cameras can measure the centre, axis, length and radius of a stationary
