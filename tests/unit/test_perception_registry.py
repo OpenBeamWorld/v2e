@@ -132,16 +132,31 @@ class _FakeTensor:
     def __getitem__(self, k: Any) -> "_FakeTensor":
         return _FakeTensor(self.a[k])
 
+    def float(self) -> "_FakeTensor":
+        return _FakeTensor(self.a.astype(np.float32))
+
 
 def _fake_torch() -> types.ModuleType:
+    """A stand-in that records the autocast contexts that are open (``torch.autocast_stack``)."""
     torch = types.ModuleType("torch")
 
     @contextmanager
     def inference_mode() -> Any:
         yield
 
+    @contextmanager
+    def autocast(device_type: str, dtype: Any = None) -> Any:
+        torch.autocast_stack.append((device_type, dtype))
+        try:
+            yield
+        finally:
+            torch.autocast_stack.pop()
+
     torch.inference_mode = inference_mode  # type: ignore[attr-defined]
     torch.no_grad = inference_mode  # type: ignore[attr-defined]
+    torch.autocast = autocast  # type: ignore[attr-defined]
+    torch.autocast_stack = []  # type: ignore[attr-defined]
+    torch.bfloat16 = "bfloat16"  # type: ignore[attr-defined]
     return torch
 
 
@@ -185,6 +200,54 @@ def test_sam2_adapter_converts_prompts_and_masks(monkeypatch: pytest.MonkeyPatch
     assert seg.tracks["car"].frames() == [0, 1, 2, 3] and "other" not in seg.tracks
     assert np.array_equal(seg.tracks["car"].mask(3), clip.masks["car"][3])
     assert seg.provenance[0].weights == "facebook/sam2.1-hiera-tiny"
+
+
+@pytest.mark.parametrize("device, kind", [(types.SimpleNamespace(type="cuda"), "cuda"), ("cuda:1", "cuda"), (None, "cpu")])
+def test_sam2_adapter_runs_the_predictor_under_bfloat16_autocast(monkeypatch: pytest.MonkeyPatch, device: Any, kind: str) -> None:
+    """SAM 2 stores its memory features in bfloat16 and leaves the cast to autocast. Outside it, tracking stops on
+    the first propagated frame with a dtype mismatch, so every predictor call must run inside it, on the predictor's device."""
+    pytest.importorskip("PIL")
+    from openbeam_v2e.reconstruct import silhouette, synthetic
+
+    clip = synthetic.ground_vehicle_clip(width=96, height=64, n_frames=3, ptz=False)
+    torch = _fake_torch()
+    seen: list[str] = []
+
+    def needs_autocast(call: str) -> None:
+        if not torch.autocast_stack or torch.autocast_stack[-1] != (kind, torch.bfloat16):
+            raise RuntimeError("mat1 and mat2 must have the same dtype, but got BFloat16 and Float")
+        seen.append(call)
+
+    class Predictor:
+        def __init__(self) -> None:
+            if device is not None:
+                self.device = device
+
+        def init_state(self, video_path: str) -> dict:
+            needs_autocast("init_state")
+            return {}
+
+        def add_new_points_or_box(self, inference_state: dict, frame_idx: int, obj_id: int, **kw: Any) -> None:
+            needs_autocast("prompt")
+
+        def propagate_in_video(self, state: dict, start_frame_idx: int = 0, reverse: bool = False) -> Any:
+            for k in (range(start_frame_idx, -1, -1) if reverse else range(start_frame_idx, 3)):
+                needs_autocast("propagate")
+                yield k, [1], _FakeTensor(np.where(clip.masks["car"][k], 5.0, -5.0)[None, None])
+
+    vp = types.ModuleType("sam2.sam2_video_predictor")
+    vp.SAM2VideoPredictor = types.SimpleNamespace(from_pretrained=lambda model_id, device: Predictor())
+    monkeypatch.setitem(sys.modules, "sam2", types.ModuleType("sam2"))
+    monkeypatch.setitem(sys.modules, "sam2.sam2_video_predictor", vp)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    from openbeam_v2e.perception.adapters.sam2 import Sam2Segmenter
+
+    prompts = [ObjectPrompt("car", 0, box=silhouette.mask_bbox(clip.masks["car"][0]))]
+    seg = Sam2Segmenter(device="cpu").segment(clip.frame_source(), prompts, range(3))
+    assert seen[:2] == ["init_state", "prompt"] and seen.count("propagate") == 4
+    assert seg.tracks["car"].frames() == [0, 1, 2]
+    assert np.array_equal(seg.tracks["car"].mask(2), clip.masks["car"][2])
+    assert torch.autocast_stack == []
 
 
 def test_transformers_depth_and_detection_adapters(monkeypatch: pytest.MonkeyPatch) -> None:

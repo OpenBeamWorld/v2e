@@ -78,7 +78,11 @@ class Sam2Segmenter(Segmenter):
         thr = float(self.params["mask_threshold"])
         with tempfile.TemporaryDirectory(prefix="v2e-sam2-") as tmp:
             self._write_frames(video, frames, Path(tmp), int(self.params["jpeg_quality"]))
-            with torch.inference_mode():
+            # SAM 2 keeps its memory features in bfloat16 and relies on autocast to mix them with float32
+            # weights; without it propagation stops with a dtype mismatch on the first tracked frame.
+            device = getattr(predictor, "device", None)
+            kind = getattr(device, "type", str(device or "cpu").split(":")[0])
+            with torch.inference_mode(), torch.autocast(device_type=kind, dtype=torch.bfloat16):
                 state = predictor.init_state(video_path=tmp)
                 first = len(frames)
                 for pr in prompts:
@@ -108,7 +112,7 @@ class Sam2Segmenter(Segmenter):
                     for k, out_ids, logits in predictor.propagate_in_video(state, start_frame_idx=first,
                                                                            reverse=reverse):
                         for j, n in enumerate(list(out_ids)):
-                            m = np.asarray((logits[j] > thr).cpu().numpy()).reshape(h, w)
+                            m = np.asarray((logits[j].float() > thr).cpu().numpy()).reshape(h, w)
                             if m.any():
                                 seg.track(num_obj[int(n)]).set(frames[int(k)], m, 1.0)
         return seg
