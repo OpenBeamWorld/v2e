@@ -713,6 +713,43 @@ Check the opening at the initial pose and test the intended grasp separately. Th
 
 `openbeam_v2e.reconstruct.cuboid_comparison.compare_supported_cuboids(parent_corners_m, candidate_corners_m, views)` compares the eight actual world-space corners of each deployed box. Supply two records with a camera `id`, a 3×4 optical `projection`, distinct `frame_id` and `held_frame_id`, and convex silhouette points `outline_px` and `held_outline_px`. An optional `shift_px` comes from an independently measured calibration object. Image overlap and directional boundary error must improve in both held views beyond the motion measured between the two source frames. The geometry includes the proposed support height before projection.
 
+## Placing demo objects from two-view masks
+
+`python -m openbeam_v2e.reconstruct.demo_placement INPUT BASELINE OUTPUT --masks MASKS.npz` moves the `moved` and `target` bodies of an existing RoboSimReady demo submission to where the two calibrated exterior views show them in the first frame. Install the `demo-workspace` extra. `INPUT` supplies `cameras.json` and `instruction.txt`. Each of `ext1` and `ext2` in `cameras.json` needs `fx`, `fy`, `cx`, `cy`, `width`, `height` and `pose_camera_to_base`. `BASELINE` is a self-contained MuJoCo submission with top-level bodies named `moved` and `target`. `OUTPUT` must be a new directory outside both.
+
+`MASKS.npz` holds boolean first-frame masks at full image resolution under the keys `ext1/moved`, `ext2/moved`, `ext1/target` and `ext2/target`. Any of them can be absent. Without `--masks` the command reads the first three frames of `INPUT/ext1.mp4` and `INPUT/ext2.mp4` and runs the registry's `hf.detection` and `sam2` models, which need the `perception` and `sam2` extras. It looks for the labels that `BASELINE/objects.json` gives `moved` and `target`, in lower case and without a leading article. A target labelled `table` is not looked for. In each view the best-scoring box per name above a score of 0.03 prompts SAM 2, and the mask of frame 0 is used. `--detector` and `--segmenter` name other model identifiers. The tests cover this path with stand-in models registered in place of the real ones.
+
+An object's measured centre is the midpoint of the closest approach of the two rays through the centres of the largest connected mask component in each view. The body moves horizontally so that the centre of its collider bounds reaches that point. Its height is unchanged. Bounds follow the released evaluator: the body's own colliding geoms at the model's initial pose, or all its geoms when none collides, with planes excluded. The baseline placement stays in four cases:
+
+- a mask is missing or empty in either view;
+- the two rays pass more than 20 mm apart;
+- the measured centre is under 25 mm or over 200 mm from the centre of the bounds;
+- the body is a `target` wider than 0.6 m.
+
+Any other top-level body except `table` moves by the same amount as `moved` when its horizontal bounds contain the centre of the moved body's bounds and it is at most 0.6 m wide. A tray or holder that the object starts on therefore comes along.
+
+A mask centre is the centre of an outline, which can differ from the centre of the object. Perspective draws it toward the camera by about the square of the object's size over its distance, which is 2.5 mm for a 120 mm box one metre away. The 25 mm lower limit keeps differences of that size from moving a body.
+
+`OUTPUT` is a complete copy of `BASELINE`. Only `scene.xml` can differ, and it keeps the baseline's bytes when nothing qualifies. The edited scene is loaded in MuJoCo, where `moved` and `target` must remain top-level bodies without child bodies and every shifted body must be where intended. A failure leaves no `OUTPUT`. `OUTPUT/demo-placement.json` (`v2e.demo-placement/1`) records, for each object, the mask and largest-component pixel counts, the pixel centres, the measured centre, the ray gap, the baseline collider bounds, and the move or the reason the baseline was kept. It also lists the bodies carried along and where the masks came from: the archive's SHA-256, or the models with the boxes and scores they returned. The command prints the same record. Distances are metres.
+
+The limits are constants in the module. They were chosen on the public RoboSimReady demos, so results on those demos do not validate them independently.
+
+### Accommodating the release-height rule
+
+`--fill-release-surface` is off by default. The RoboSimReady contact test accepts a release only when a target surface lies within 30 mm of the object's predicted bottom at that moment ([RoboSimReady/code#2](https://github.com/RoboSimReady/code/issues/2)). A low object released above the floor of a deep container fails it, whatever the container's reconstructed shape. With the flag the command adds one invisible, massless, colliding box named `release_surface_fill` to the `target` body. The box is centred on the target's bounds after placement, covers 85% of their horizontal extent and reaches from their bottom to 20 mm below their top. It is written in the target body's own frame.
+
+This box accommodates that rule. It is not a measurement and it is not what the container looks like inside. An object released into the target then rests near the rim instead of on the real floor. Use it only for a scene judged by that rule, and say so when reporting the result.
+
+The box is added when all of these hold:
+
+- the instruction contains the word in, into or inside (a literal test: "in front of" also counts);
+- the `moved` body is under 45 mm tall;
+- the `target` is at most 0.6 m wide and no taller than it is wide;
+- a downward ray from 50 mm above the target's top, at the centre of its bounds, meets one of the target's colliders more than 30 mm below the top;
+- the box would be at least 4 mm tall.
+
+The evidence file records whether the fill was requested, the measured depth, the box in world coordinates and the geom in the target's frame, or the reason no box was added.
+
 ## Limits of v0
 
 - One camera at a fixed position. Pan, tilt, zoom and lens distortion are tracked; a camera
