@@ -114,6 +114,8 @@ def write_baseline(folder, *, cup_height=CUP_HEIGHT, cup_half=CUP_HALF, pen_heig
     shape = (
         f'<geom name="pen" type="capsule" size="{RADIUS} {HALF_LENGTH}" euler="0 1.5707963 0" rgba=".1 .3 .8 1" friction=".6 .004 .0002" priority="1"/>'
         if pen == "capsule"
+        else f'<geom name="bar" type="box" size="{HALF_LENGTH} {RADIUS} {RADIUS}" rgba=".1 .3 .8 1"/>'
+        if pen == "bar"
         else f'<geom name="block" type="box" size="0.02 0.02 {RADIUS}" rgba=".1 .3 .8 1"/>'
     )
     lines = [
@@ -224,18 +226,24 @@ def test_the_pen_becomes_a_square_rod_where_the_videos_show_it_and_the_cup_goes_
     model, data = compiled(mujoco, output)
     rod = model.geom("moved_rod").id
     assert model.geom_type[rod] == mujoco.mjtGeom.mjGEOM_BOX and model.geom_bodyid[rod] == model.body("moved").id
-    assert (model.geom_bodyid == model.body("moved").id).sum() == 1  # the capsule is gone
+    # the pen was one round geom: the box collides unseen, and a capsule of the masks' length is what is drawn
+    look = model.geom("moved_rod_look").id
+    assert (model.geom_bodyid == model.body("moved").id).sum() == 2 and model.geom_rgba[rod][3] == 0 and model.geom_contype[rod] == 1
+    assert model.geom_type[look] == mujoco.mjtGeom.mjGEOM_CAPSULE and model.geom_contype[look] == 0 and model.geom_conaffinity[look] == 0
+    assert model.geom_rgba[look] == pytest.approx([0.1, 0.3, 0.8, 1.0]) and data.geom_xpos[look] == pytest.approx(data.geom_xpos[rod], abs=1e-9)
+    assert abs(data.geom_xmat[look].reshape(3, 3)[:, 2] @ data.geom_xmat[rod].reshape(3, 3)[:, 0]) == pytest.approx(1.0)  # along the rod
     low, _ = box_bounds(model, data, rod)
     assert data.geom_xpos[rod][:2] == pytest.approx(PEN_AT, abs=0.005) and low[2] == pytest.approx(0.0, abs=1e-4)
     axis = data.geom_xmat[rod].reshape(3, 3)[:, 0]
     assert np.degrees(np.arccos(abs(axis @ [np.cos(PEN_YAW), np.sin(PEN_YAW), 0.0]))) < 3
     built = evidence["rod"]["built"]
-    assert built["baseline_rod_agreed"] is False and built["width_m"] == pytest.approx(2 * RADIUS - handling.ROD_SPILL_M, abs=0.004)
+    assert built["baseline_rod_agreed"] is False and built["round_look"] is True and built["width_m"] == pytest.approx(2 * RADIUS - handling.ROD_SPILL_M, abs=0.004)
+    assert model.geom_size[look][:2] == pytest.approx([built["width_m"] / 2, (built["length_m"] - 2 * handling.ROD_END_M) / 2 - built["width_m"] / 2], abs=1e-6)
     assert model.geom_size[rod] == pytest.approx([built["length_m"] / 2, built["width_m"] / 2, built["width_m"] / 2], abs=1e-6)
     assert built["length_m"] == pytest.approx(2 * HALF_LENGTH + 2 * handling.ROD_END_M, abs=0.012)
     assert model.body_mass[model.body("moved").id] == pytest.approx(mujoco.MjModel.from_xml_path(str(baseline / "scene.xml")).body_mass[2], rel=1e-3)
     element = next(body for body in ET.parse(output / "scene.xml").iter("body") if body.get("name") == "moved")
-    assert element.find("freejoint") is not None and element.find("geom").get("friction") == ".6 .004 .0002" and element.find("geom").get("rgba") == ".1 .3 .8 1"
+    assert element.find("freejoint") is not None and element.find("geom").get("friction") == ".6 .004 .0002" and element.find("geom").get("rgba") == "0 0 0 0"
 
     # the release is 220 mm and 170 mm from the start; the cup comes just far enough to have it in its middle half
     cup = data.xpos[model.body("target").id]
@@ -254,6 +262,14 @@ def test_the_pen_becomes_a_square_rod_where_the_videos_show_it_and_the_cup_goes_
     assert json.loads(after.pop(handling.EVIDENCE_FILE)) == json.loads(json.dumps(evidence, default=handling._plain))
     assert [name for name in before if before[name] != after[name]] == ["scene.xml"] and set(before) == set(after)
     assert b"<!-- synthetic tabletop written by the test -->" in after["scene.xml"] and b"<!-- the support keeps its name -->" in after["scene.xml"]
+
+
+def test_a_rod_that_was_a_box_stays_one_visible_box(tmp_path, mujoco):
+    evidence, _, output = run(tmp_path, pen="bar")
+    assert evidence["rod"]["built"]["round_look"] is False
+    model, _ = compiled(mujoco, output)
+    rod = model.geom("moved_rod").id
+    assert (model.geom_bodyid == model.body("moved").id).sum() == 1 and model.geom_rgba[rod] == pytest.approx([0.1, 0.3, 0.8, 1.0])
 
 
 def test_a_baseline_rod_that_agrees_with_the_fit_keeps_its_place_and_only_turns_square(tmp_path, mujoco):

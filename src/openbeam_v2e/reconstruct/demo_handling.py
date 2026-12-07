@@ -28,7 +28,8 @@ What is measured and applied, in this order:
    that axis as one box of square section, as wide as the masks less 2 mm and 8 mm longer at each
    end than they show. Flat sides hold between the pads at any height; a round section only at
    its middle. Where the baseline's own rod already agrees with the fit it keeps its place, length
-   and thickness, and only its section changes.
+   and thickness, and only its section changes. A body that was one round geom keeps a round
+   look: the box is not drawn, and a capsule of the masks' length that does not collide is.
 3. Release. The carried path gives where the object is let go relative to where it is picked up.
    A target that is not under that point is shifted sideways by the least distance that brings
    the point into the middle half of its outline. A target narrower than the open gripper
@@ -289,7 +290,10 @@ def _rebuild_rod(model, data, moved: ET.Element, rod: Mapping[str, Any]) -> dict
     lowest = min(float(geom_points(model, data, g)[:, 2].min()) for g in own)
     mass = max(float(model.body_subtreemass[body]), 0.005)
     source = moved.find("geom")
-    kept = {key: source.get(key) for key in ("rgba", "friction", "solref", "solimp", "priority", "condim", "material") if source is not None and source.get(key)}
+    contact = {key: source.get(key) for key in ("friction", "solref", "solimp", "priority", "condim") if source is not None and source.get(key)}
+    look = {key: source.get(key) for key in ("rgba", "material") if source is not None and source.get(key)}
+    round_kinds = [int(k) for k in (mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_SPHERE, mujoco.mjtGeom.mjGEOM_ELLIPSOID)]
+    round_look = len(own) == 1 and int(model.geom_type[own[0]]) in round_kinds
     for child in list(moved):
         if child.tag in ("geom", "inertial", "site"):
             moved.remove(child)
@@ -298,8 +302,19 @@ def _rebuild_rod(model, data, moved: ET.Element, rod: Mapping[str, Any]) -> dict
     yaw = float(np.arctan2(direction[1], direction[0]))
     moved.set("pos", _numbers([centre[0], centre[1], lowest + width / 2]))
     moved.set("quat", _numbers([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)], 9))
-    ET.SubElement(moved, "geom", {"name": "moved_rod", "type": "box", "size": _numbers([length / 2, width / 2, width / 2]), "mass": f"{mass:.5f}", **kept})
-    return {"length_m": length, "width_m": width, "yaw_deg": float(np.degrees(yaw)), "baseline_rod_agreed": agreed}
+    box = {"name": "moved_rod", "type": "box", "size": _numbers([length / 2, width / 2, width / 2]), "mass": f"{mass:.5f}", **contact}
+    if round_look:
+        # A round object keeps a round look: a capsule as long as the masks show it, which does not collide; the box is not drawn.
+        seen = length if agreed else max(length - 2 * ROD_END_M, width)
+        ET.SubElement(moved, "geom", {**box, "rgba": "0 0 0 0"})
+        ET.SubElement(
+            moved,
+            "geom",
+            {"name": "moved_rod_look", "type": "capsule", "size": _numbers([width / 2, max(seen / 2 - width / 2, 0.001)]), "quat": "0.707106781 0 0.707106781 0", "contype": "0", "conaffinity": "0", "mass": "0", **look},
+        )
+    else:
+        ET.SubElement(moved, "geom", {**box, **look})
+    return {"length_m": length, "width_m": width, "yaw_deg": float(np.degrees(yaw)), "baseline_rod_agreed": agreed, "round_look": bool(round_look)}
 
 
 def _lower_colliders(model, data, element: ET.Element, body: int, margin: float) -> int:
