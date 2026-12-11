@@ -343,6 +343,33 @@ and confirm the boundaries where the full hem is visible. Large
 rectangular sheet hanging perpendicular to the worktop. Absolute size,
 thickness and material properties require separate measurements or priors.
 
+### Posing a reconstructed sheet for a vertical probe
+
+Hanging footage can show a textile face clearly. If a fixture pins all four
+edges in that pose, the sheet can settle edge-on to a downward probe. A probe
+aimed at one triangle can then start within the contact radius of another
+triangle higher on the same flat sheet. For a development trial that calls for
+the sheet to start broad face up, supply the object-only MJCF and a new output
+filename.
+
+```sh
+python -m openbeam_v2e.reconstruct.sheet_pose hanging.xml face-up.xml
+```
+
+The tool rotates the authored rest points around their vertex centroid until
+the normal defined by triangle winding points along world +Z. It preserves
+triangle indices, edge lengths, object position, mass, elasticity, collision
+radius and contact settings. A horizontal sheet already facing up is copied
+byte for byte. The command prints the rotation and the hashes of both files.
+Its destination must be a new file on a filesystem that supports hard links.
+
+The input must be self-contained, with one free, consistently wound, planar
+direct triangular `flexcomp` and full vertex degrees of freedom. Its optional
+`pos` translation is supported. Curved rest surfaces, pins, other bodies,
+includes, external textures and authored scale or rotation require separate
+handling. Run the simulator's settle and contact checks on the posed copy to
+measure clearance and material response.
+
 ## Estimating height when the top extends outside the image
 
 Select the same identifiable upper surface in a complete overhead view and at
