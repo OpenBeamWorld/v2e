@@ -102,6 +102,78 @@ def images():
     return views
 
 
+@pytest.mark.parametrize("aligned", [False, True])
+def test_cylinder_pose_from_two_views_preserves_the_fixture_and_rejects_ambiguous_marks(tmp_path, monkeypatch, aligned):
+    pytest.importorskip("mujoco")
+    from scipy.spatial.transform import Rotation
+    from openbeam_v2e.reconstruct import round_vessel
+    from openbeam_v2e.reconstruct._banded_tool import _project
+
+    prior = tmp_path / "prior"
+    tree, _ = fixture(prior, source=True)
+    original = prior / "submission/scene.xml"
+    geom = tree.find(".//geom[@name='moved_body']")
+    defaults = ET.SubElement(ET.SubElement(tree.getroot(), "default"), "default", {"class": "marker"})
+    ET.SubElement(defaults, "geom", type="cylinder", size=".007 .06")
+    del geom.attrib["type"], geom.attrib["size"]
+    geom.set("class", "marker")
+    rotation = Rotation.from_rotvec([0., 0., .8 if aligned else 0.])
+    if aligned:
+        tree.find("compiler").set("alignfree", "true")
+        moved = tree.find(".//body[@name='moved']")
+        moved.find("freejoint").set("align", "true")
+        moved.set("quat", " ".join(map(str, np.roll(rotation.as_quat(), 1))))
+    geom.set("fromto", ".010 0 0 .130 0 0")  # body origin need not be the cylinder midpoint
+    tree.write(original)
+    frames, prompt = [], {}
+    tip = np.array([.48, .02, .07])
+    inward = np.array([.60, -.55, -.20])
+    inward /= np.linalg.norm(inward)
+    for index, view in enumerate(images()):
+        # Different visible points along the shaft, as when a rim hides its lower half.
+        shaft = tip + (.030 + index * .018) * inward
+        a, b = _project(np.array([tip, shaft]), view["P"]).tolist()
+        name = f"ext{index + 1}"
+        prompt[name] = {"frame": 0, "cap": a, "shaft": b}
+        frames.append((name, view["P"], view["camera"], view["shape"], [0], []))
+    monkeypatch.setattr(round_vessel, "_video_frames", lambda folder, fractions: frames)
+    out = tmp_path / "revised"
+    evidence = tools.reconstruct(tmp_path / "input", prior, out, cylinder_pose_prompt=prompt)
+    assert evidence["state"] == "revised"
+    assert evidence["end_face_ray_gap_m"] < 1e-8
+    result = ET.parse(out / "scene.xml")
+    body = result.find(".//body[@name='moved']")
+    actual_geom = body.find("geom")
+    ends = np.asarray(actual_geom.get("fromto").split(), float).reshape(2, 3)
+    ends = rotation.apply(ends) + np.fromstring(body.get("pos"), sep=" ")
+    np.testing.assert_allclose(ends, [tip + .12 * inward, tip], atol=1e-8)
+    assert {k: v for k, v in geom.attrib.items() if k != "fromto"} == {
+        k: v for k, v in actual_geom.attrib.items() if k != "fromto"}
+    for name in ("source", "table"):
+        key = f".//body[@name='{name}']"
+        assert ET.tostring(tree.find(key)) == ET.tostring(result.find(key))
+    assert (out / "objects.json").read_bytes() == (prior / "submission/objects.json").read_bytes()
+
+    cap, shaft = (np.asarray(prompt["ext2"][k]) for k in ("cap", "shaft"))
+    prompt["ext2"]["shaft"] = (2 * cap - shaft).tolist()
+    ambiguous = tmp_path / "ambiguous"
+    assert tools.reconstruct(tmp_path / "input", prior, ambiguous, cylinder_pose_prompt=prompt)["state"] == "original"
+    assert (ambiguous / "scene.xml").read_bytes() == original.read_bytes()
+    # A collinear mark far past the hidden tip is inconsistent even if its direction agrees.
+    prompt["ext2"]["shaft"] = _project(np.array([tip + .22 * inward]), frames[1][1])[0].tolist()
+    outside = tmp_path / "outside"
+    assert tools.reconstruct(tmp_path / "input", prior, outside, cylinder_pose_prompt=prompt)["state"] == "original"
+    assert (outside / "scene.xml").read_bytes() == original.read_bytes()
+    prompt["ext2"]["frame"] = 9
+    with pytest.raises(ValueError, match="synchronized frame"):
+        tools.reconstruct(tmp_path / "input", prior, tmp_path / "wrong-frame", cylinder_pose_prompt=prompt)
+    assert not (tmp_path / "wrong-frame").exists()
+    defaults.find("geom").attrib.update(contype="0", conaffinity="0")
+    tree.write(original)
+    with pytest.raises(ValueError, match="colliding cylinder"):
+        tools.reconstruct(tmp_path / "input", prior, tmp_path / "visual", cylinder_pose_prompt=prompt)
+
+
 def test_supported_occluded_tool_reconstruction_through_public_entry(tmp_path, monkeypatch):
     pytest.importorskip("mujoco")
     inputs = tmp_path / "input"

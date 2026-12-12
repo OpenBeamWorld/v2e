@@ -505,6 +505,19 @@ one second of ordinary gravity. An output lacking a stable supported candidate r
 original package. Use the existing `demo_rods` method when independently measured silhouettes
 are required.
 
+### Placing a cylinder from its visible end
+
+When a holder hides most of an existing cylindrical tool, add `--cylinder-pose-prompt landmarks.json` to the command above. In each exterior view, mark the centre of the same flat end face and a point farther along the visible centreline toward the other end. The two shaft points can lie at different distances from the cap. Use full-resolution pixel coordinates at the beginning of the common camera timeline. The frame indices in the prompt must match those two frames.
+
+```json
+{
+  "ext1": {"frame": 0, "cap": [668, 440], "shaft": [697, 459]},
+  "ext2": {"frame": 0, "cap": [775, 446], "shaft": [752, 484]}
+}
+```
+
+The method triangulates the visible end and determines the shaft direction from its projected line in both images. It places a single free cylinder with an existing `fromto` and inferred inertia, preserving its dimensions, material and surroundings. The returned record includes the ray gap in metres. If the directions disagree or the views cannot locate the same end face, the output retains the original scene. A native replay can then test settling, pickup and placement.
+
 ### Measuring a visible cap and barrel
 
 For a horizontal pen or marker with two visible color bands, add

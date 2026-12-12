@@ -232,21 +232,125 @@ def _apply(inputs, prior, staged):
     return result
 
 
-def reconstruct(inputs: Path, prior: Path, output: Path, *, banded_prompt=None, leaning_prompt=None) -> dict:
+def _place_marked_cylinder(inputs, scene, prompt):
+    """Locate an existing cylinder from the centre of one end and its projected shaft in two views."""
+    import mujoco
+    from scipy.spatial.transform import Rotation
+
+    from .cuboid_comparison import _points
+    from .demo_placement import closest_approach
+    from .demo_tracks import ROD_MEET_DEG
+    from .round_vessel import _video_frames
+
+    tree = ET.parse(scene)
+    body = tree.find("./worldbody/body[@name='moved']")
+    # Rotating the single geom also rotates its inferred inertia. An explicit inertia or
+    # attached geoms would require the same rigid transform.
+    if body is None or sorted(e.tag for e in body) not in (["freejoint", "geom"], ["geom", "joint"]):
+        raise ValueError("End-face placement requires a single free cylinder with inferred inertia")
+    geom = body.find("geom")
+    # Resolve MJCF classes, collision masks and body orientation using the static model.
+    spec = mujoco.MjSpec.from_file(str(scene))
+    # Leave XML-local endpoints in the authored frame during this inspection.
+    spec.compiler.alignfree = False
+    spec.body("moved").joints[0].align = mujoco.mjtAlignFree.mjALIGNFREE_FALSE
+    model = spec.compile()
+    moved = model.body("moved").id
+    if model.body_geomnum[moved] != 1 or model.jnt_type[model.body_jntadr[moved]] != mujoco.mjtJoint.mjJNT_FREE:
+        raise ValueError("End-face placement requires a free body with one collision geometry")
+    index = model.body_geomadr[moved]
+    collision_enabled = (model.geom_contype[index] or model.geom_conaffinity[index]
+                         or index in model.pair_geom1 or index in model.pair_geom2)
+    if (model.geom_type[index] != mujoco.mjtGeom.mjGEOM_CYLINDER
+            or not collision_enabled or "fromto" not in geom.attrib):
+        raise ValueError("Mark the flat end face of a colliding cylinder defined by fromto")
+    body_rotation = Rotation.from_quat(np.roll(model.body_quat[moved], -1))
+    ends = _values(geom, "fromto", 6).reshape(2, 3)
+    radius = float(model.geom_size[index, 0])
+    half_length = np.linalg.norm(ends[1] - ends[0]) / 2
+    if radius <= 0 or half_length <= 0:
+        raise ValueError("Cylinder dimensions must be positive")
+
+    rays, shaft_rays, planes, tangents, cap_neighbors, frames = [], [], [], [], [], {}
+    for view, projection, origin, size, indices, _ in _video_frames(inputs, (0.,)):
+        mark = prompt[view]
+        if type(mark.get("frame")) is not int or mark["frame"] != indices[0]:
+            raise ValueError(f"{view} landmarks must come from synchronized frame {indices[0]}")
+        pixels = _points([mark["cap"], mark["shaft"]], 2, view, count=2)
+        if np.any(pixels < 0) or np.any(pixels >= size) or np.linalg.norm(pixels[1] - pixels[0]) < 5:
+            raise ValueError(f"{view} requires two distinct landmarks inside the image")
+        neighbors = pixels[0] + np.array([[1, 0], [-1, 0], [0, 1], [0, -1]])
+        points = np.vstack((pixels, neighbors))
+        headings = np.linalg.solve(projection[:, :3], np.column_stack([points, np.ones(len(points))]).T).T
+        cap, shaft, *adjacent = headings / np.linalg.norm(headings, axis=1)[:, None]
+        plane = np.cross(cap, shaft)
+        planes.append(plane / np.linalg.norm(plane))
+        rays.append((origin, cap))
+        cap_neighbors.append(adjacent)
+        shaft_rays.append((origin, shaft, projection[2]))
+        tangents.append(shaft - (shaft @ cap) * cap)
+        frames[view] = indices[0]
+
+    meet = closest_approach(*rays[0], *rays[1])
+    direction = np.cross(*planes)
+    magnitude = np.linalg.norm(direction)
+    if (meet is None or meet[1] > radius or magnitude < np.sin(np.radians(ROD_MEET_DEG))
+            or any((meet[0] - origin) @ ray <= 0 for origin, ray in rays)):
+        return {"state": "original", "reason": "the two views do not constrain the same end face and shaft"}
+    sensitivity = 0.
+    for i, alternatives in enumerate(cap_neighbors):
+        for ray in alternatives:
+            shifted = closest_approach(rays[i][0], ray, *rays[1 - i])
+            displacement = math.inf if shifted is None else float(np.linalg.norm(shifted[0] - meet[0]))
+            if displacement > radius:
+                return {"state": "original", "reason": "a one-pixel shift cannot localize the cap within its radius"}
+            sensitivity = max(sensitivity, displacement)
+    direction /= magnitude
+    # Choose the sign pointing from the annotated end into the cylinder in *both* cameras.
+    signs = np.sign(np.asarray(tangents) @ direction)
+    if signs[0] == 0 or signs[0] != signs[1]:
+        return {"state": "original", "reason": "the shaft marks point to opposite ends"}
+    inward = signs[0] * direction
+    far_end = meet[0] + 2 * half_length * inward
+    for origin, shaft, depth in shaft_rays:
+        # The two shaft annotations can refer to different points, but each ray must
+        # pass within the physical radius of the finite centreline in front of the camera.
+        segment = np.column_stack((inward, -shaft))
+        distance, along_ray = np.linalg.lstsq(segment, origin - meet[0], rcond=None)[0]
+        nearest = meet[0] + np.clip(distance, 0, 2 * half_length) * inward
+        delta = nearest - origin
+        if (depth @ np.r_[far_end, 1] <= 0 or along_ray <= 0
+                or np.linalg.norm(delta - (delta @ shaft) * shaft) > radius):
+            return {"state": "original", "reason": "a shaft landmark falls outside the cylinder"}
+    midpoint = ends.mean(axis=0)
+    local_span = half_length * body_rotation.inv().apply(inward)
+    body.set("pos", _vec(meet[0] + half_length * inward - body_rotation.apply(midpoint)))
+    geom.set("fromto", _vec(np.r_[midpoint + local_span, midpoint - local_span]))
+    tree.write(scene, encoding="utf-8", xml_declaration=True)
+    return {"state": "revised", "reason": "cylinder pose from observed end face and shaft",
+            "frames": frames, "end_face_m": meet[0].tolist(), "inward_axis": inward.tolist(),
+            "end_face_ray_gap_m": meet[1], "one_pixel_displacement_m": sensitivity,
+            "length_m": 2 * half_length, "radius_m": radius}
+
+
+def reconstruct(inputs: Path, prior: Path, output: Path, *, banded_prompt=None, leaning_prompt=None,
+                cylinder_pose_prompt=None) -> dict:
     """Write a supported source-conditioned tool or a byte-identical copy of the original package."""
     inputs, prior, output = (Path(p).resolve() for p in (inputs, prior, output))
     if output.exists():
         raise FileExistsError(output)
     if output.is_relative_to(inputs) or output.is_relative_to(prior):
         raise ValueError("output must be outside the inputs and prior reconstruction")
-    if banded_prompt is not None and leaning_prompt is not None:
-        raise ValueError("Choose one starting support for the tool")
+    if sum(p is not None for p in (banded_prompt, leaning_prompt, cylinder_pose_prompt)) > 1:
+        raise ValueError("Choose one starting support or pose for the tool")
     baseline = prior / "submission"
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent, prefix=".demo-tool-priors-") as work:
         staged = Path(work) / "submission"
         shutil.copytree(baseline, staged)
-        if leaning_prompt is not None:
+        if cylinder_pose_prompt is not None:
+            result = _place_marked_cylinder(inputs, staged / "scene.xml", cylinder_pose_prompt)
+        elif leaning_prompt is not None:
             from ._leaning_tool import refine_holder
 
             result = refine_holder(inputs, staged / "scene.xml", leaning_prompt)
@@ -269,8 +373,11 @@ if __name__ == "__main__":
     prompts = parser.add_mutually_exclusive_group()
     prompts.add_argument("--banded-prompt", type=Path, help="Two-view cap and barrel outlines in JSON")
     prompts.add_argument("--leaning-prompt", type=Path, help="Two-view mug or bowl and tool landmarks in JSON")
+    prompts.add_argument("--cylinder-pose-prompt", type=Path, help="Two-view end-face and shaft landmarks in JSON")
     args = parser.parse_args()
     prompt = json.loads(args.banded_prompt.read_bytes()) if args.banded_prompt else None
     leaning = json.loads(args.leaning_prompt.read_bytes()) if args.leaning_prompt else None
-    result = reconstruct(args.inputs, args.prior, args.output, banded_prompt=prompt, leaning_prompt=leaning)
+    pose = json.loads(args.cylinder_pose_prompt.read_bytes()) if args.cylinder_pose_prompt else None
+    result = reconstruct(args.inputs, args.prior, args.output, banded_prompt=prompt, leaning_prompt=leaning,
+                         cylinder_pose_prompt=pose)
     print(json.dumps(result, allow_nan=False))
