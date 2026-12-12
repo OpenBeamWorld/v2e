@@ -213,6 +213,8 @@ def _replay_breakdown(rows, protocols):
     excluded = dict.fromkeys(("missing_report", "unverified", "evaluator_error",
                               "reconstruction_failure", "unavailable_checks"), 0)
     height_only = {"confirmed_z_errors_m": {}, "other_contact_failures": 0, "unavailable": {}}
+    recorded_task = {"measured_items": 0, "lift_passes": 0, "placement_passes": 0,
+                     "lift_and_placement_passes": 0, "missing_components": [], "inconsistent_items": []}
     for item in protocols:
         row = rows.get(item)
         if row is None:
@@ -230,6 +232,18 @@ def _replay_breakdown(rows, protocols):
                 continue
             pattern = "".join("1" if checks[k] else "0" for k in _CHECK_ORDER)
             patterns[pattern] += 1
+            measures = row.get("replay_diagnostics", {})
+            lift = measures.get("rose_with_gripper")
+            placed = measures.get("relation_ok")
+            if type(lift) is not bool or type(placed) is not bool:
+                recorded_task["missing_components"].append(item)
+            elif (lift and placed) != checks["replay_outcome"]:
+                recorded_task["inconsistent_items"].append(item)
+            else:
+                recorded_task["measured_items"] += 1
+                recorded_task["lift_passes"] += lift
+                recorded_task["placement_passes"] += placed
+                recorded_task["lift_and_placement_passes"] += lift and placed
             if pattern == "011":
                 status = row.get("release_height_diagnostic", {}).get("status", "unavailable_measurements")
                 if status == "confirmed":
@@ -243,7 +257,7 @@ def _replay_breakdown(rows, protocols):
             "failed_checks": {"exactly_one": sum(n for s, n in patterns.items() if s.count("0") == 1),
                               "two_or_more": sum(n for s, n in patterns.items() if s.count("0") >= 2),
                               "all_three": patterns["000"]},
-            "release_height_only": height_only}
+            "release_height_only": height_only, "recorded_task_outcomes": recorded_task}
 
 
 def public_demo_score(rows, protocols):

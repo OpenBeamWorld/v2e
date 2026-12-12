@@ -152,12 +152,14 @@ def test_submission_symlink_is_never_traversed(tmp_path):
         score(report,row,path)
 
 
-def replay_row(tmp_path, pattern, contact=None, limits=None):
+def replay_row(tmp_path, pattern, contact=None, limits=None, outcome=None):
     report, _, path = example(tmp_path, episode=pattern)
     checks = {k: bit == "1" for k, bit in zip(REPLAY, pattern)}
     replay = {key: {"pass": value} for key, value in checks.items()}
     if contact:
         replay["contact_points"].update(contact)
+    if outcome:
+        replay["replay_outcome"].update(outcome)
     report["passed"] = all(checks.values())
     report["dynamic"] = {"tasks": {"replay": replay, "verdict": checks, "passed": report["passed"]}}
     if limits is not None:
@@ -170,6 +172,20 @@ def replay_row(tmp_path, pattern, contact=None, limits=None):
     row = demo_outcome(report)
     row.update(score(report, row, path, freeze=True))
     return row
+
+
+def test_recorded_task_outcomes_compare_lift_and_placement_on_the_same_episodes(tmp_path):
+    components = {"000": (False, False), "010": (True, False), "100": (False, True),
+                  "011": (True, True), "101": (None, True), "111": (False, True)}
+    rows = {key: replay_row(tmp_path, key, outcome={"rose_with_gripper": lift, "relation_ok": placed})
+            for key, (lift, placed) in components.items()}
+    rows["001"] = replay_row(tmp_path, "001", outcome={"rose_with_gripper": True, "relation_ok": True})
+    rows["001"]["public_demo_evidence"]["source_bound"] = False
+    result = public_demo_score(rows, [*rows, "absent"])["replay_breakdown"]
+    assert result["recorded_task_outcomes"] == {
+        "measured_items": 4, "lift_passes": 2, "placement_passes": 2, "lift_and_placement_passes": 1,
+        "missing_components": ["101"], "inconsistent_items": ["111"]}
+    assert result["measured_items"] == 6
 
 
 def test_breakdown_counts_only_verified_measured_replays(tmp_path):
